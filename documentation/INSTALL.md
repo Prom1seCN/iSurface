@@ -1,0 +1,164 @@
+# iSurface installation
+
+This guide describes the tested single-machine setup: Mac builds and runs the sender, while an iPad runs the upstream OpenDisplay receiver.
+
+## 0. Prerequisites
+
+- macOS 14 or newer. macOS 14.8.10 was tested; macOS 13.6 was limited to about 60fps.
+- Xcode Command Line Tools.
+- iPad with upstream OpenDisplay receiver installed (TrollStore or your preferred install method), unlocked, awake, and open in the foreground.
+- USB-C data cable that supports USB data, connected directly between Mac and iPad.
+- Administrator password for System Settings permission changes.
+- A second display or SSH access is strongly recommended while changing the binary. If the iPad is your only screen, keep the old OpenDisplay process running during the TCC setup as described below.
+
+## 1. Clone and build
+
+~~~sh
+git clone https://github.com/Prom1seCN/iSurface.git
+cd iSurface
+mkdir -p build/ModuleCache
+files=(Mac/*.swift)
+files=(${files:#Mac/CheckForUpdatesView.swift})
+files+=(Shared/*.swift)
+swiftc -O -module-cache-path build/ModuleCache -import-objc-header Mac/OpenSidecarMac-Bridging-Header.h -target arm64-apple-macos13.6 "${files[@]}" -o build/OpenDisplay
+~~~
+
+The build was verified with Swift 5.8.1 on macOS 14.8.10. If the command fails on a newer Swift toolchain, check upstream compatibility notes in README.upstream.md; the source was kept compatible with macOS 13.6/Swift 5.8 syntax intentionally.
+
+## 2. Create and sign the app bundle
+
+~~~sh
+APP="$HOME/Applications/OpenDisplay 120.app"
+mkdir -p "$APP/Contents/MacOS"
+cp build/OpenDisplay "$APP/Contents/MacOS/OpenDisplay"
+cp tools/Info.plist "$APP/Contents/Info.plist"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
+~~~
+
+For system-wide installation move it to /Applications/OpenDisplay 120.app. The templates assume that path. If you install into ~/Applications, update the ProgramArguments in the LaunchAgent plist.
+
+The bundle identifier in tools/Info.plist and the LaunchAgent templates is com.prom1se.opensidecar.mac.120. If you change the bundle identifier, update all three plists and the defaults domain commands accordingly.
+
+## 3. Grant TCC permissions
+
+Open System Settings → Privacy & Security:
+
+1. Screen Recording (录屏与系统录音): add OpenDisplay 120.app and enable it.
+2. Accessibility (辅助功能): add OpenDisplay 120.app and enable it.
+
+Changing an ad-hoc signed binary changes its CDHash, and existing TCC approvals are tied to the CDHash. If an older version of the app is already listed, turning its switch off and on again may keep the old code requirement. Remove the old entry with the minus button, then add the rebuilt app with the plus button. macOS may ask for the administrator password.
+
+### Safe switch when the iPad is the only display
+
+Do not kill the old OpenDisplay process until the new one has been approved:
+
+1. Build the new app and place it at /Applications/OpenDisplay 120.app, replacing the files on disk. The already-running old process continues using its mapped inode and keeps displaying.
+2. Start the new app manually without auto-connecting:
+
+~~~sh
+open -na "/Applications/OpenDisplay 120.app" --args -autostart NO
+~~~
+
+This triggers permission checks and stays idle instead of creating another virtual display.
+3. Remove the old OpenDisplay entry from Screen Recording and Accessibility with minus; add the new app with plus and enable both. Enter the administrator password when prompted.
+4. Quit the idle test instance and start it once more with -autostart NO. If both permissions are valid, the log no longer prints auto-requesting Screen Recording permission or auto-requesting Accessibility permission.
+5. Quit the test instance, then restart the real sender through launchd:
+
+~~~sh
+launchctl kickstart -k "gui/$(id -u)/com.prom1se.opendisplay120"
+~~~
+
+## 4. Set runtime preferences
+
+~~~sh
+defaults write com.prom1se.opensidecar.mac.120 localCursor -bool true
+defaults write com.prom1se.opensidecar.mac.120 maxPendingEncodes -int 3
+~~~
+
+- localCursor=true: local pointer overlay, system pointer-size scaling, hidden captured cursor.
+- maxPendingEncodes=3: required on M1 for sustained 120fps motion; default 2 dropped to about 80–86fps in testing.
+- Fallback to the older video-cursor mode if overlay troubleshooting is needed:
+
+~~~sh
+defaults write com.prom1se.opensidecar.mac.120 localCursor -bool false
+launchctl kickstart -k "gui/$(id -u)/com.prom1se.opendisplay120"
+~~~
+
+## 5. Build and install display_guard
+
+~~~sh
+swiftc -O tools/display_guard.swift -o build/display_guard
+mkdir -p "$HOME/Library/Application Support/PROM1SE"
+install -m 0755 build/display_guard "$HOME/Library/Application Support/PROM1SE/display_guard"
+~~~
+
+display_guard identifies the iPad virtual display by vendor 0x5043 and the built-in ghost display by CGDisplayIsBuiltin. It must be the only layout writer; OpenDisplay is started with OPEN_DISPLAY_GUARD_OWNS_LAYOUT=1.
+
+## 6. Install LaunchAgents
+
+The three templates live in tools/launchagents. They contain /Users/YOUR_USER; replace it with your real home path and copy them into ~/Library/LaunchAgents:
+
+~~~sh
+mkdir -p "$HOME/Library/LaunchAgents"
+for f in tools/launchagents/*.plist; do
+  sed "s|/Users/YOUR_USER|$HOME|g" "$f" > "$HOME/Library/LaunchAgents/$(basename "$f")"
+done
+~~~
+
+Load and enable:
+
+~~~sh
+UID_NUM=$(id -u)
+for label in com.prom1se.opendisplay120 com.prom1se.display-guard com.prom1se.display-awake; do
+  launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID_NUM" "$HOME/Library/LaunchAgents/$label.plist"
+  launchctl enable "gui/$UID_NUM/$label"
+done
+~~~
+
+## 7. Verify
+
+~~~sh
+# Layout guard should print nothing when topology is already correct
+./build/displist 2>/dev/null || swiftc -O tools/displist.swift -o build/displist
+./build/displist | head -6
+
+# Inspect recent receiver statistics
+tail -50 "$HOME/Library/Logs/OpenDisplay120/opendisplay.log" | grep PHONE-STATS
+~~~
+
+Expected signs:
+
+- virtual display created: ... 1194x834pt @2x
+- stream selected: HEVC 2388x1668 @120fps
+- capture started: ... localCursor=true
+- On moving content and pointer: capFps≈119–120, fps≈118–120, cur≈115–122, curLost=0
+- On a static desktop: capFps can be 1 and fps 0–1; this is normal adaptive capture.
+
+Also verify display topology with tools/displist:
+
+- Only iPad active: iPad virtual display is main at (0,0), 1194×834pt / 2388×1668px / 120Hz; built-in display is inactive and mirrors the iPad.
+- External screen active: external display is main at (0,0), built-in mirrors external, iPad is placed at (external.width,0).
+
+## 8. Optional unattended login
+
+The software virtual display is created in the user GUI session, so it only exists after login. For a headless Mac that should recover after a reboot:
+
+- disable FileVault for automatic login, or arrange automatic login another way;
+- enable automatic login for the display user;
+- keep the display-awake LaunchAgent (caffeinate -d -i) loaded.
+
+This trades security for unattended recovery; do not disable FileVault unless you accept that tradeoff.
+
+## Recovery
+
+~~~sh
+launchctl kickstart -k "gui/$(id -u)/com.prom1se.opendisplay120"
+launchctl kickstart -k "gui/$(id -u)/com.prom1se.display-guard"
+~~~ 
+
+- No picture: unlock iPad, bring the OpenDisplay receiver to the foreground, confirm the cable supports data, check for auto-requesting permission messages, restart the sender, or press Command-F1 to force a display reconfiguration.
+- Duplicate pointer: confirm localCursor is true in defaults and the log shows localCursor=true; if needed fall back to localCursor=false and restart.
+- Low fps only while content is moving: check maxPendingEncodes is 3; look for mac enc↓ in PHONE-STATS.
+- Pointer updates: cursor UDP is only available on network transports; over USB the sender uses TCP fallback, which still delivered ~115–122 updates/s in testing.

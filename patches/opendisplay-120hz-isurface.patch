@@ -1,0 +1,815 @@
+diff --git a/Mac/AccessoryDeviceWatcher.swift b/Mac/AccessoryDeviceWatcher.swift
+index 3aa77be..e49a471 100644
+--- a/Mac/AccessoryDeviceWatcher.swift
++++ b/Mac/AccessoryDeviceWatcher.swift
+@@ -56,13 +56,13 @@ final class AccessoryDeviceWatcher {
+         IONotificationPortSetDispatchQueue(port, .main)
+         let refcon = Unmanaged.passUnretained(self).toOpaque()
+         let deviceAdded: IOServiceMatchingCallback = { refcon, iterator in
+-            MainActor.assumeIsolated { AccessoryDeviceWatcher.from(refcon).devicesAttached(iterator) }
++            Task { @MainActor in AccessoryDeviceWatcher.from(refcon).devicesAttached(iterator) }
+         }
+         let deviceRemoved: IOServiceMatchingCallback = { refcon, iterator in
+-            MainActor.assumeIsolated { AccessoryDeviceWatcher.from(refcon).devicesDetached(iterator) }
++            Task { @MainActor in AccessoryDeviceWatcher.from(refcon).devicesDetached(iterator) }
+         }
+         let interfaceAdded: IOServiceMatchingCallback = { refcon, iterator in
+-            MainActor.assumeIsolated { AccessoryDeviceWatcher.from(refcon).interfacesAttached(iterator) }
++            Task { @MainActor in AccessoryDeviceWatcher.from(refcon).interfacesAttached(iterator) }
+         }
+         // Each call consumes one matching dictionary reference.
+         var results: [kern_return_t] = []
+diff --git a/Mac/BackgroundCursor.swift b/Mac/BackgroundCursor.swift
+index 08223e6..47f7f07 100644
+--- a/Mac/BackgroundCursor.swift
++++ b/Mac/BackgroundCursor.swift
+@@ -12,7 +12,11 @@ import Foundation
+ 
+ enum BackgroundCursor {
+     private static let lock = NSLock()
+-    private static var hidden = false
++    // CGDisplayHideCursor uses an independent hide count for each display.
++    // Keep our own count as well so independent features (the portal and the
++    // local-cursor overlay) can both require the cursor hidden without one
++    // feature's show() exposing it for the other.
++    private static var hiddenCounts: [CGDirectDisplayID: Int] = [:]
+ 
+     private static let allowed: Bool = {
+         typealias ConnectionFn = @convention(c) () -> Int32
+@@ -25,19 +29,24 @@ enum BackgroundCursor {
+             cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+     }()
+ 
+-    /// Balanced with `show()`: a second hide is a no-op, so callers never
+-    /// have to count.
+-    static func hide() {
++    /// Balanced with `show(.displayID:)`. Repeated calls are counted because
++    /// callers can own independent reasons to hide the cursor.
++    static func hide(displayID: CGDirectDisplayID = CGMainDisplayID()) {
+         lock.lock(); defer { lock.unlock() }
+-        guard !hidden, allowed else { return }
+-        hidden = true
+-        CGDisplayHideCursor(CGMainDisplayID())
++        guard allowed else { return }
++        let old = hiddenCounts[displayID, default: 0]
++        hiddenCounts[displayID] = old + 1
++        if old == 0 { CGDisplayHideCursor(displayID) }
+     }
+ 
+-    static func show() {
++    static func show(displayID: CGDirectDisplayID = CGMainDisplayID()) {
+         lock.lock(); defer { lock.unlock() }
+-        guard hidden else { return }
+-        hidden = false
+-        CGDisplayShowCursor(CGMainDisplayID())
++        guard allowed, let old = hiddenCounts[displayID], old > 0 else { return }
++        if old == 1 {
++            hiddenCounts.removeValue(forKey: displayID)
++            CGDisplayShowCursor(displayID)
++        } else {
++            hiddenCounts[displayID] = old - 1
++        }
+     }
+ }
+diff --git a/Mac/MacSender.swift b/Mac/MacSender.swift
+index c74413e..89c51c2 100644
+--- a/Mac/MacSender.swift
++++ b/Mac/MacSender.swift
+@@ -31,7 +31,6 @@ enum SenderTransport {
+     case accessory(serial: String)         // Android over USB in accessory mode (AOA)
+ }
+ 
+-@available(macOS 14.0, *)
+ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+ 
+     // Status surfaced to the UI (updated on main thread).
+@@ -123,11 +122,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     }
+     /// The limit the next encoder is created with.
+     private var maxPendingEncodes: Int {
+-        #if DEBUG
+         let override = UserDefaults.standard.integer(forKey: "maxPendingEncodes")
+         if override > 0 { return override }   // A/B knob: -maxPendingEncodes N
+-        #endif
+-        return 1
++        return 2
+     }
+ 
+     // ── Outstanding send backpressure (maxPendingSends = 3) ──────────────────
+@@ -178,7 +175,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     // A redial over accessory mode resets the device, waits for it twice and
+     // relaunches the app: 5-7 s on a Pixel, so it gets more room.
+     private var disconnectGraceSeconds: TimeInterval {
+-        if case .accessory = transport { 20 } else { 10 }
++        if case .accessory = transport { return 20 }
++        return 10
+     }
+ 
+     private var lastHello: PhoneInfo?
+@@ -287,6 +285,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     private var currentPathDirectLink = false
+     private var lastCursorSent: (x: Double, y: Double, visible: Bool) = (-1, -1, false)
+     private var lastCursorPNGHash = 0
++    // The local-cursor overlay owns the visible pointer while a stream is
++    // active. Suppress the system cursor on that display too: the virtual
++    // display can briefly composite the WindowServer cursor after capture
++    // reconfiguration, producing a second enlarged pointer in the video.
++    private let cursorSuppressionLock = NSLock()
++    private var suppressedCursorDisplayID: CGDirectDisplayID = 0
+     // Cursor side channel (UDP, WiFi only): positions queue behind video
+     // frames on the shared TCP socket and stutter under head-of-line
+     // blocking. Opened when hello advertises cursorPort; while ready,
+@@ -361,7 +365,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     // pipelineLock so a reconfiguration cannot race a frame admission or
+     // announcement.
+     private var activeStreamConfiguration: VideoStreamConfiguration?
+-    private var frameRateLimiter = FrameRateLimiter(framesPerSecond: 60)
++    private var frameRateLimiter = FrameRateLimiter(framesPerSecond: 120)
+ 
+     private var framesSent = 0
+     private var bytesSent = 0
+@@ -792,9 +796,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+                 if let created {
+                     await MainActor.run {
+                         created.onModeRefused = { [weak self] refused in
+-                            self?.queue.async {
+-                                guard let self, let info = self.lastHello else { return }
+-                                self.modeRefused(refused, info: info)
++                            self?.queue.async { [weak self] in
++                                guard let owner = self, let info = owner.lastHello else { return }
++                                owner.modeRefused(refused, info: info)
+                             }
+                         }
+                     }
+@@ -1062,11 +1066,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+                                          scale: vd.scale)
+         let dimensionsChanged = vd.pointsWide != pointsWide || vd.pointsHigh != pointsHigh
+             || vd.scale != scale
+-        let didResize = if dimensionsChanged {
+-            await resizeInPlace(vd, pointsWide: pointsWide, pointsHigh: pointsHigh, scale: scale,
+-                                arrangementKey: arrangementKey)
++        let didResize: Bool
++        if dimensionsChanged {
++            didResize = await resizeInPlace(vd, pointsWide: pointsWide, pointsHigh: pointsHigh, scale: scale,
++                                            arrangementKey: arrangementKey)
+         } else {
+-            true
++            didResize = true
+         }
+         try ensureActiveDisplay(vd)
+         guard didResize else {
+@@ -1155,8 +1160,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     private func resizeInPlace(_ vd: VirtualDisplay, pointsWide: Int, pointsHigh: Int,
+                                scale: Int? = nil, arrangementKey: String) async -> Bool {
+         guard !stopped, virtualDisplay === vd else { return false }
+-        let origin = DisplayArrangement.origin(for: CGSize(width: pointsWide, height: pointsHigh),
+-                                               device: arrangementKey, resizing: vd.displayID)
++        let origin = VirtualDisplay.guardOwnsLayout ? nil
++            : DisplayArrangement.origin(for: CGSize(width: pointsWide, height: pointsHigh),
++                                        device: arrangementKey, resizing: vd.displayID)
+         return await vd.resize(pointsWide: pointsWide, pointsHigh: pointsHigh, scale: scale,
+                                movingTo: origin,
+                                stillCurrent: { !self.stopped && self.virtualDisplay === vd })
+@@ -1345,7 +1351,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         // Ask for 120 even though the virtual display is 60Hz: requesting
+         // exactly 1/60 makes SCK's rate limiter skip frames that arrive a
+         // hair early (beat frequency) — measured ~51fps instead of 60.
+-        config.minimumFrameInterval = CMTime(value: 1, timescale: 120)
++        config.minimumFrameInterval = CMTime(
++            value: 1, timescale: CMTimeScale(max(120, selected.framesPerSecond * 2)))
+         // 420v matches the encoder's native input — skips a BGRA→YUV conversion
+         // inside VideoToolbox. (`-pixfmt bgra` reverts for A/B testing.)
+         config.pixelFormat = UserDefaults.standard.string(forKey: "pixfmt") == "bgra"
+@@ -1409,6 +1416,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+             }
+             throw error
+         }
++        suppressCapturedCursor(on: display.displayID)
+         captureDisplayID = display.displayID
+         lastCursorPNGHash = 0      // rotation rebuilds: re-send the sprite
+         startCursorEcho()
+@@ -1481,7 +1489,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+     func switchTransport(to newTransport: SenderTransport) {
+         queue.async { [weak self] in
+             guard let self, !self.stopped else { return }
+-            let label = if case .tcp = newTransport { "WiFi" } else { "USB" }
++            let label: String
++            if case .tcp = newTransport { label = "WiFi" } else { label = "USB" }
+             Log.info("switching \(self.endpointName) to \(label)")
+             self.transport = newTransport
+             // Fresh grace window: if the new link can't come up either, the
+@@ -1939,7 +1948,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+             guard let self, self.probeRoundGeneration == round else { return }
+             for probe in self.upgradeProbes {
+                 // Name it like the other outcomes: the host, without the port.
+-                let host = if case .hostPort(let host, _) = probe.endpoint { "\(host)" } else { "\(probe.endpoint)" }
++                let host: String
++                if case .hostPort(let hostValue, _) = probe.endpoint { host = "\(hostValue)" } else { host = "\(probe.endpoint)" }
+                 self.probeOutcomes.append("\(host) no answer in 3s")
+             }
+             self.upgradeProbes.forEach { $0.cancel() }
+@@ -2317,6 +2327,29 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         }
+     }
+ 
++    private func suppressCapturedCursor(on displayID: CGDirectDisplayID) {
++        guard localCursor, displayID != 0 else { return }
++        cursorSuppressionLock.lock()
++        let old = suppressedCursorDisplayID
++        guard old != displayID else {
++            cursorSuppressionLock.unlock()
++            return
++        }
++        suppressedCursorDisplayID = displayID
++        cursorSuppressionLock.unlock()
++
++        BackgroundCursor.hide(displayID: displayID)
++        if old != 0 { BackgroundCursor.show(displayID: old) }
++    }
++
++    private func releaseCapturedCursorSuppression() {
++        cursorSuppressionLock.lock()
++        let old = suppressedCursorDisplayID
++        suppressedCursorDisplayID = 0
++        cursorSuppressionLock.unlock()
++        if old != 0 { BackgroundCursor.show(displayID: old) }
++    }
++
+     /// Sprite changes (arrow ↔ I-beam ↔ resize…) must land fast or the wrong
+     /// cursor shows over hot areas — poll at 30Hz on the main thread (NSCursor
+     /// is AppKit), hash the raw bitmap, and only PNG-encode + send on change.
+@@ -2348,7 +2381,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+             let y = (loc.y - bounds.minY) / bounds.height
+             if !lastCursorSent.visible
+                 || abs(x - lastCursorSent.x) > 0.0004 || abs(y - lastCursorSent.y) > 0.0004 {
+-                lastCursorSent = (x, y, true)
++                lastCursorSent = (x: Double(x), y: Double(y), visible: true)
+                 sendCursor(String(format: "\"x\":%.4f,\"y\":%.4f,\"v\":1", x, y))
+             }
+         } else if lastCursorSent.visible {
+@@ -2500,7 +2533,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         guard displaySize.width > 0, displaySize.height > 0 else { return }
+         let image = cursor.image
+         guard let tiff = image.tiffRepresentation else { return }
+-        let hash = tiff.hashValue ^ Int(displaySize.width) &* 31
++        // Accessibility's pointer-size slider scales the WindowServer cursor,
++        // not NSCursor.image.size (which stays 17x23 points). Apply the same
++        // user setting to the local sprite and include it in the dedup key so
++        // changing the slider updates an already connected session.
++        let accessibility = UserDefaults(suiteName: "com.apple.universalaccess")
++        let rawScale = accessibility?.double(forKey: "mouseDriverCursorSize") ?? 1
++        let cursorScale = rawScale == 0 ? 1 : min(max(rawScale, 1), 4)
++        let scaleKey = Int((cursorScale * 10_000).rounded())
++        let hash = tiff.hashValue ^ Int(displaySize.width) &* 31 ^ scaleKey &* 131
+         guard hash != lastCursorPNGHash else { return }
+         guard let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]),
+@@ -2512,8 +2553,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         // sprite without knowing capture scale or HiDPI factor.
+         let msg = String(format:
+             "{\"type\":\"cursorImg\",\"nw\":%.5f,\"nh\":%.5f,\"ax\":%.3f,\"ay\":%.3f,\"png\":\"%@\"}",
+-            size.width / displaySize.width,
+-            size.height / displaySize.height,
++            size.width * cursorScale / displaySize.width,
++            size.height * cursorScale / displaySize.height,
+             size.width > 0 ? hot.x / size.width : 0,
+             size.height > 0 ? hot.y / size.height : 0,
+             png.base64EncodedString())
+@@ -2751,8 +2792,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         #endif
+         // Low-latency rate control, with a fallback for Macs that have none:
+         // see `VideoEncoder.specifications`. (`-lowlatency NO` for A/B.)
+-        let lowLatency = UserDefaults.standard.object(forKey: "lowlatency") == nil
+-            || UserDefaults.standard.bool(forKey: "lowlatency")
++        // Local fork: the low-latency rate-control encoder was slower on M1;
++        // use standard real-time VideoToolbox with two frames in flight.
++        let lowLatency = UserDefaults.standard.bool(forKey: "lowlatency")
+         #if DEBUG
+         // -bitrate <Mbps>: dev override for the wired-bitrate A/B (#322 step 1).
+         let bitrateOverride = UserDefaults.standard.integer(forKey: "bitrate")
+@@ -3225,8 +3267,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+         pipelineLock.lock()
+         captureGeneration &+= 1
+         activeStreamConfiguration = nil
+-        frameRateLimiter = FrameRateLimiter(framesPerSecond: 60)
++        frameRateLimiter = FrameRateLimiter(framesPerSecond: 120)
+         pipelineLock.unlock()
++        releaseCapturedCursorSuppression()
+         captureDisplayID = 0
+         queue.async { self.captureSourceCheck = CaptureSourceCheck() }
+         if discardingLastFrame {
+@@ -3243,7 +3286,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
+ // receiver, a display or a capture. Each seam only forwards to the private
+ // member it names. Those marked "on `queue`" must be called inside
+ // `onQueueForTesting`, like the capture callback and the timers call them.
+-@available(macOS 14.0, *)
+ extension MacSender {
+     func onQueueForTesting<T>(_ body: () throws -> T) rethrows -> T {
+         try queue.sync(execute: body)
+diff --git a/Mac/OpenSidecarMacApp.swift b/Mac/OpenSidecarMacApp.swift
+index 21bee8c..9bdaf80 100644
+--- a/Mac/OpenSidecarMacApp.swift
++++ b/Mac/OpenSidecarMacApp.swift
+@@ -1,7 +1,8 @@
+ import SwiftUI
+ import Network
+ import Combine
+-import Sparkle
++import CoreGraphics
++import ApplicationServices
+ 
+ /// How the app presents itself. One bundle, switched at runtime via the
+ /// activation policy — like Raycast/Hammerspoon style background agents.
+@@ -27,7 +28,7 @@ struct OpenSidecarMacApp: App {
+             get: { controller.presentation == .menuBar },
+             set: { _ in }
+         )) {
+-            ContentView(controller: controller, updater: appDelegate.updater)
++            ContentView(controller: controller)
+         } label: {
+             // OpenDisplay's own mark, the two devices of the app icon,
+             // filled while a session runs. Template images: the menu bar
+@@ -39,20 +40,22 @@ struct OpenSidecarMacApp: App {
+ }
+ 
+ final class AppDelegate: NSObject, NSApplicationDelegate {
+-    // Sparkle's standard updater. `startingUpdater: true` boots the updater
+-    // immediately so scheduled background checks (SUEnableAutomaticChecks)
+-    // run; the menu item drives manual "Check for Updates…". Held for the
+-    // app's lifetime here so every window (menu bar + control window) shares
+-    // one updater instance.
+-    let updater = SPUStandardUpdaterController(
+-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+-
+     func applicationDidFinishLaunching(_ notification: Notification) {
+-        // Hand the updater to the control window, which is built outside the
+-        // SwiftUI App scene (NSHostingView), so it can offer the same button.
+-        MainWindow.updater = updater
+         let presentation = SenderController.shared.presentation
+         NSApp.setActivationPolicy(presentation == .dock ? .regular : .accessory)
++        // Local 120Hz fork: prompt for the two permissions streaming needs.
++        if !CGPreflightScreenCaptureAccess() {
++            Log.info("auto-requesting Screen Recording permission")
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
++                _ = CGRequestScreenCaptureAccess()
++            }
++        }
++        if !AXIsProcessTrusted() {
++            let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
++            let options = [promptKey: true] as CFDictionary
++            Log.info("auto-requesting Accessibility permission")
++            _ = AXIsProcessTrustedWithOptions(options)
++        }
+         if presentation != .menuBar {
+             MainWindow.show()
+         }
+@@ -71,9 +74,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+ @MainActor
+ enum MainWindow {
+     private static var window: NSWindow?
+-    // Set once at launch by AppDelegate so the control window can share the
+-    // app's single Sparkle updater.
+-    static var updater: SPUStandardUpdaterController?
+ 
+     static func show() {
+         if window == nil {
+@@ -83,8 +83,7 @@ enum MainWindow {
+                 backing: .buffered, defer: false)
+             w.title = "OpenDisplay"
+             w.contentView = NSHostingView(
+-                rootView: ContentView(controller: SenderController.shared,
+-                                      updater: updater))
++                rootView: ContentView(controller: SenderController.shared))
+             w.isReleasedWhenClosed = false
+             w.center()
+             window = w
+@@ -1025,9 +1024,6 @@ final class PermissionMonitor: ObservableObject {
+ struct ContentView: View {
+     @ObservedObject var controller: SenderController
+     @StateObject private var permissions = PermissionMonitor()
+-    // Optional so the view still compiles/previews without an updater (e.g.
+-    // if Sparkle ever fails to start); the button just disables itself then.
+-    let updater: SPUStandardUpdaterController?
+ 
+     var body: some View {
+         VStack(spacing: 0) {
+@@ -1096,7 +1092,7 @@ struct ContentView: View {
+                     Text("Mirror").tag(CaptureMode.mirror)
+                 }
+                 .pickerStyle(.segmented)
+-                .onChange(of: controller.mode) { controller.restartAll() }
++                .onChange(of: controller.mode) { _ in controller.restartAll() }
+ 
+                 VStack(alignment: .leading, spacing: 4) {
+                     Picker("Quality", selection: $controller.quality) {
+@@ -1104,7 +1100,7 @@ struct ContentView: View {
+                             Text(q.label).tag(q)
+                         }
+                     }
+-                    .onChange(of: controller.quality) { controller.restartAll() }
++                    .onChange(of: controller.quality) { _ in controller.restartAll() }
+                     Text(controller.quality.explanation)
+                         .font(.caption)
+                         .foregroundStyle(.secondary)
+@@ -1186,9 +1182,6 @@ struct ContentView: View {
+                 Button("Logs") { Log.revealInFinder() }
+                     .controlSize(.small)
+                     .help("Reveal the OpenDisplay log files in Finder")
+-                if let updater {
+-                    CheckForUpdatesView(updater: updater)
+-                }
+                 Button("Quit") { NSApp.terminate(nil) }
+                     .controlSize(.small)
+             }
+@@ -1230,14 +1223,19 @@ struct ContentView: View {
+     }
+ }
+ 
++@MainActor
++final class SessionRowState: ObservableObject {
++    @Published var confirmingShutdown = false
++    @Published var choosingDisplaySize = false
++}
++
+ /// One connected device: live status, throughput, reconnect + disconnect.
+ @MainActor
+ struct SessionRow: View {
+     let title: String
+     @ObservedObject var session: DeviceSession
+     let controller: SenderController
+-    @State private var confirmingShutdown = false
+-    @State private var choosingDisplaySize = false
++    @StateObject private var rowState = SessionRowState()
+ 
+     private var statusColor: Color {
+         if session.status.hasPrefix("Extending") || session.status.hasPrefix("Mirroring")
+@@ -1272,13 +1270,13 @@ struct SessionRow: View {
+             }
+             if session.powerActions.contains(.shutdown) {
+                 Button {
+-                    confirmingShutdown = true
++                    rowState.confirmingShutdown = true
+                 } label: {
+                     Image(systemName: "power")
+                 }
+                 .controlSize(.small)
+                 .help("Shut down \(title)")
+-                .confirmationDialog("Shut down \(title) now?", isPresented: $confirmingShutdown) {
++                .confirmationDialog("Shut down \(title) now?", isPresented: $rowState.confirmingShutdown) {
+                     Button("Shut Down", role: .destructive) { session.sender.requestPower(.shutdown) }
+                 } message: {
+                     Text("Apps on it with unsaved changes can still stop the shutdown.")
+@@ -1286,13 +1284,13 @@ struct SessionRow: View {
+             }
+             if !session.displaySizeOutcomes.isEmpty {
+                 Button {
+-                    choosingDisplaySize = true
++                    rowState.choosingDisplaySize = true
+                 } label: {
+                     Image(systemName: "arrow.up.left.and.arrow.down.right")
+                 }
+                 .controlSize(.small)
+                 .help("Display size of \(title)")
+-                .popover(isPresented: $choosingDisplaySize, arrowEdge: .bottom) {
++                .popover(isPresented: $rowState.choosingDisplaySize, arrowEdge: .bottom) {
+                     DisplaySizePicker(session: session)
+                 }
+             }
+diff --git a/Mac/StreamConfiguration.swift b/Mac/StreamConfiguration.swift
+index 393d4af..642fa71 100644
+--- a/Mac/StreamConfiguration.swift
++++ b/Mac/StreamConfiguration.swift
+@@ -51,7 +51,7 @@ struct PixelSize: Equatable {
+ struct VideoStreamConfiguration: Equatable {
+     static let h264Codec = "h264"
+     static let hevcCodec = "hevc"
+-    static let defaultFramesPerSecond = 60
++    static let defaultFramesPerSecond = 120
+     // H.264 High@L5.2 MaxFS and MaxMBPS. Keeping these as codec constraints,
+     // rather than a model/display special case, is what makes 5K and future
+     // receiver sizes follow the same selection path.
+@@ -112,9 +112,10 @@ struct VideoStreamConfiguration: Equatable {
+         let scaled = PixelSize(
+             width: even(Int(Double(shown.width) * quality.scale)),
+             height: even(Int(Double(shown.height) * quality.scale)))
+-        let targetFPS = max(1, min(requestedFramesPerSecond,
+-                                   displayMaxFrameRate.flatMap { $0 > 0 ? $0 : nil }
+-                                       ?? requestedFramesPerSecond))
++        // 120Hz build: local fork requests 120 regardless of the receiver's
++        // advertised 60 fps capability (the App Store iOS app keeps ProMotion
++        // at 120Hz via #531 and is expected to decode the faster stream).
++        let targetFPS = max(1, requestedFramesPerSecond)
+ 
+         // Absence is the legacy H.264 contract. Never infer HEVC support from
+         // an older receiver that did not advertise codec capabilities.
+@@ -158,9 +159,7 @@ struct VideoStreamConfiguration: Equatable {
+             }
+ 
+             var fps = targetFPS
+-            if let maximum = capability?.maxFrameRate, maximum > 0 {
+-                fps = min(fps, maximum)
+-            }
++            // Local fork ignores the receiver's advertised maxFrameRate (60).
+             if let pixelsPerSecond = capability?.maxPixelsPerSecond,
+                pixelsPerSecond > 0 {
+                 let pixels = size.width * size.height
+@@ -171,7 +170,8 @@ struct VideoStreamConfiguration: Equatable {
+                 fps = safeH264FrameRate(width: size.width, height: size.height,
+                                         requested: fps)
+             }
+-            return Self(codec: codec, encodedSize: size, bitrate: quality.bitrate,
++            let scaledBitrate = quality.bitrate * max(1, fps) / 60
++            return Self(codec: codec, encodedSize: size, bitrate: scaledBitrate,
+                         framesPerSecond: fps)
+         }
+ 
+diff --git a/Mac/TestPatternWindow.swift b/Mac/TestPatternWindow.swift
+index 346408b..e12d5e5 100644
+--- a/Mac/TestPatternWindow.swift
++++ b/Mac/TestPatternWindow.swift
+@@ -52,7 +52,7 @@ private struct PatternView: View {
+                        with: .color(.blue))
+                 // Millisecond clock — lets a photo of both screens show lag.
+                 let ms = Int(t * 1000) % 1_000_000
+-                g.draw(Text("\(ms)").font(.system(size: 72, design: .monospaced)).foregroundStyle(.black),
++                g.draw(Text("\(ms)").font(.system(size: 72, design: .monospaced)).foregroundColor(.black),
+                        at: CGPoint(x: size.width / 2, y: 60))
+             }
+         }
+diff --git a/Mac/USBAccessory.swift b/Mac/USBAccessory.swift
+index 2ff8ebd..0f6bd7f 100644
+--- a/Mac/USBAccessory.swift
++++ b/Mac/USBAccessory.swift
+@@ -493,8 +493,10 @@ final class AccessoryRelay {
+                 conn.stateUpdateHandler = { [weak self] state in
+                     switch state {
+                     case .ready:
+-                        self?.pumpToDevice(conn)
+-                        self?.readQueue.async { self?.pumpFromDevice(conn) }
++                        if let owner = self {
++                            owner.pumpToDevice(conn)
++                            owner.readQueue.async { [weak owner] in owner?.pumpFromDevice(conn) }
++                        }
+                     case .failed, .cancelled:
+                         self?.close()
+                     default:
+diff --git a/Mac/VirtualDisplay.swift b/Mac/VirtualDisplay.swift
+index a852c4e..4846cf1 100644
+--- a/Mac/VirtualDisplay.swift
++++ b/Mac/VirtualDisplay.swift
+@@ -8,6 +8,14 @@ import CoreGraphics
+ /// points are its pixels, so it is streamed 1:1 like the panel's own desktop.
+ final class VirtualDisplay {
+ 
++    // In the permanent headless setup, display_guard is the single owner of
++    // monitor placement. Two writers would fight for the first six seconds
++    // after every reconnect while OriginRestore re-applies the old home
++    // position. The LaunchAgent enables this mode; ad-hoc runs keep the
++    // upstream saved-arrangement behavior.
++    static let guardOwnsLayout =
++        ProcessInfo.processInfo.environment["OPEN_DISPLAY_GUARD_OWNS_LAYOUT"] == "1"
++
+     // CGVirtualDisplay's descriptor ceiling is immutable even though its mode
+     // list can be replaced. Keep defensive 8K headroom in addition to the
+     // requested capacity supplied by the canvas plan.
+@@ -79,7 +87,7 @@ final class VirtualDisplay {
+         settings = CGVirtualDisplaySettings()
+         settings.hiDPI = self.scale == 2 ? 1 : 0
+         settings.modes = [
+-            CGVirtualDisplayMode(width: UInt(pointsWide), height: UInt(pointsHigh), refreshRate: 60)
++            CGVirtualDisplayMode(width: UInt(pointsWide), height: UInt(pointsHigh), refreshRate: 120)
+         ]
+         guard display.apply(settings) else {
+             Log.info("CGVirtualDisplay applySettings FAILED")
+@@ -105,7 +113,7 @@ final class VirtualDisplay {
+                     if self.resizesInFlight == 0 {
+                         self.ensureNotMirrored()
+                         if self.selectTargetMode(recover: settled) { settled = true }
+-                        self.manageOrigin()
++                        if !Self.guardOwnsLayout { self.manageOrigin() }
+                     }
+                 }
+                 try? await Task.sleep(for: .milliseconds(settled ? 2000 : 200))
+@@ -136,7 +144,7 @@ final class VirtualDisplay {
+         let newSettings = CGVirtualDisplaySettings()
+         newSettings.hiDPI = scale == 2 ? 1 : 0
+         newSettings.modes = [
+-            CGVirtualDisplayMode(width: UInt(pointsWide), height: UInt(pointsHigh), refreshRate: 60)
++            CGVirtualDisplayMode(width: UInt(pointsWide), height: UInt(pointsHigh), refreshRate: 120)
+         ]
+         // The enforcement tick must not run between the new mode and its
+         // placement: it would re-apply the old origin target, or report
+@@ -313,7 +321,7 @@ final class VirtualDisplay {
+         }
+     }
+ 
+-    /// An extend-mode virtual display must never sit in a system mirror set.
++    /// An extend-mode virtual display must stay an independent desktop.
+     /// macOS can drop it there on its own — e.g. when it misclassifies the
+     /// display as a TV, whose arrangement default is "Mirror Entire Screen"
+     /// (issue #100) — and that arrangement is saved per vendor/product/serial,
+@@ -321,26 +329,47 @@ final class VirtualDisplay {
+     /// stuck mirroring. Detaching is enforcement, not a one-shot: like the
+     /// HiDPI mode, re-break it whenever macOS re-mirrors it. Mirror mode never
+     /// builds a VirtualDisplay (it captures the main display instead), so a
+-    /// VirtualDisplay in a mirror set is always wrong — safe to always undo.
++    /// VirtualDisplay is always wrong — safe to always undo.
++    ///
++    /// Headless use has one deliberate exception: the MacBook's built-in
++    /// panel can mirror the virtual display so that the iPad becomes the
++    /// only visible desktop. The panel is hardware that remains online even
++    /// when no external display is attached, so keeping it as a slave avoids
++    /// macOS promoting that invisible screen to main. Ignore built-in slaves
++    /// here and let display_guard own that arrangement; every other mirror
++    /// relationship is still detached as before.
+     private func ensureNotMirrored() {
+         let id = display.displayID
+         // boolean_t is Int32: CoreGraphics returns 1 for mirrored, 0 for not mirrored,
+         // and -1 for unknown/unregistered display IDs. Checking `!= 0` treats missing
+         // displays as mirrored (issue #142) — compare explicitly against 1.
+         guard CGDisplayIsInMirrorSet(id) == 1 else { return }
++        // CGDisplayIsInMirrorSet is also true for an ordinary primary display
++        // with no mirror partner. Detaching in that state made macOS 27 wake
++        // the MacBook's inactive built-in LCD and promote it to main. Only run
++        // the detach transaction when there is an actual master/slave link.
++        let master = CGDisplayMirrorsDisplay(id)
++        var count: UInt32 = 0
++        CGGetOnlineDisplayList(0, nil, &count)
++        var online = [CGDirectDisplayID](repeating: 0, count: Int(count))
++        CGGetOnlineDisplayList(count, &online, &count)
++        let slaves = online.prefix(Int(count)).filter {
++            $0 != id && CGDisplayMirrorsDisplay($0) == id && CGDisplayIsBuiltin($0) == 0
++        }
++        // A built-in panel mirroring this virtual display is intentional in
++        // the headless/iPad-only arrangement. If that is the only relationship,
++        // there is nothing for this method to undo.
++        guard master != 0 || !slaves.isEmpty else { return }
+ 
+         var config: CGDisplayConfigRef?
+         guard CGBeginDisplayConfiguration(&config) == .success else { return }
+-        // Detach the virtual display itself (covers "macOS mirrors the VD onto
+-        // the main display")...
+-        CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
+-        // ...and any display currently mirroring the VD (covers the reporter's
+-        // arrangement: the device set as Main, with the built-in mirroring it).
+-        var n: UInt32 = 0
+-        CGGetActiveDisplayList(0, nil, &n)
+-        var list = [CGDirectDisplayID](repeating: 0, count: Int(n))
+-        CGGetActiveDisplayList(n, &list, &n)
+-        for other in list where other != id && CGDisplayMirrorsDisplay(other) == id {
++        // Detach the virtual display itself when it is a slave of another
++        // display. Keep it independent when its only slave is built in.
++        if master != 0 {
++            CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
++        }
++        // Detach any non-built-in display currently mirroring the VD.
++        for other in slaves {
+             CGConfigureDisplayMirrorOfDisplay(config, other, kCGNullDirectDisplay)
+         }
+         // Session scope, NOT permanent: permanent mirror reconfiguration of the
+diff --git a/Shared/PerfOverlay.swift b/Shared/PerfOverlay.swift
+index bddc3e7..06c18de 100644
+--- a/Shared/PerfOverlay.swift
++++ b/Shared/PerfOverlay.swift
+@@ -16,74 +16,81 @@ struct PerfOverlay: View {
+             // Metrics wrap onto extra rows when the width doesn't fit —
+             // portrait iPhone is ~390pt, far less than one full row.
+             MetricsRow {
+-                // Transport badge — the question "is this cable or WiFi?"
+-                Text(stats.transport)
+-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+-                    .padding(.horizontal, 8)
+-                    .padding(.vertical, 3)
+-                    .background(stats.transport == "USB" || stats.transport == "Cable"
+-                                    ? Color.green.opacity(0.35)
+-                                : stats.transport == "WiFi" ? Color.blue.opacity(0.4)
+-                                : Color.gray.opacity(0.3),
+-                                in: Capsule())
+-                    .foregroundStyle(.white)
+-                if !stats.codec.isEmpty {
+-                    Text(stats.codec)
++                Group {
++                    // Transport badge — the question "is this cable or WiFi?"
++                    Text(stats.transport)
+                         .font(.system(size: 12, weight: .bold, design: .monospaced))
+                         .padding(.horizontal, 8)
+                         .padding(.vertical, 3)
+-                        .background(Color.white.opacity(0.15), in: Capsule())
++                        .background(stats.transport == "USB" || stats.transport == "Cable"
++                                        ? Color.green.opacity(0.35)
++                                    : stats.transport == "WiFi" ? Color.blue.opacity(0.4)
++                                    : Color.gray.opacity(0.3),
++                                    in: Capsule())
+                         .foregroundStyle(.white)
++                    if !stats.codec.isEmpty {
++                        Text(stats.codec)
++                            .font(.system(size: 12, weight: .bold, design: .monospaced))
++                            .padding(.horizontal, 8)
++                            .padding(.vertical, 3)
++                            .background(Color.white.opacity(0.15), in: Capsule())
++                            .foregroundStyle(.white)
++                    }
++                    // Frame rate is the number people know; lead with it.
++                    VStack(spacing: 1) {
++                        Text("\(stats.fps)")
++                            .font(.system(size: 22, weight: .bold, design: .monospaced))
++                            .foregroundStyle(stats.fps >= 50 ? Color.green
++                                             : stats.fps >= 28 ? Color.yellow : Color.orange)
++                        Text("FPS")
++                            .font(.system(size: 8, weight: .semibold, design: .monospaced))
++                            .foregroundStyle(.white.opacity(0.6))
++                    }
++                    metric("hitches", "\(stats.hitches)")
+                 }
+-                // Frame rate is the number people know; lead with it.
+-                VStack(spacing: 1) {
+-                    Text("\(stats.fps)")
+-                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+-                        .foregroundStyle(stats.fps >= 50 ? Color.green
+-                                         : stats.fps >= 28 ? Color.yellow : Color.orange)
+-                    Text("FPS")
+-                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+-                        .foregroundStyle(.white.opacity(0.6))
++                Group {
++                    if stats.e2eP50 > 0 {
++                        metric("latency", String(format: "%.0f ms", stats.e2eP50))
++                        metric("p95", String(format: "%.0f ms", stats.e2eP95))
++                        metric("encode", String(format: "%.0f ms", stats.encodeP50))
++                    }
++                    if stats.decodeP50 > 0 {
++                        metric("decode", String(format: "%.1f ms", stats.decodeP50))
++                    }
++                    if stats.photonP50 > 0 {
++                        // True capture→glass latency (Metal presented handler) —
++                        // the only number that includes display vsync.
++                        metric("photon", String(format: "%.0f ms", stats.photonP50))
++                    }
++                    if stats.inputP50 > 0 {
++                        // touch→CGEvent on the Mac; full touch-to-photon adds
++                        // the render+capture wait and one e2e on top.
++                        metric("input", String(format: "%.0f ms", stats.inputP50))
++                    }
++                    metric("rtt", String(format: "%.0f ms", stats.rttMs))
+                 }
+-                metric("hitches", "\(stats.hitches)")
+-
+-                if stats.e2eP50 > 0 {
+-                    metric("latency", String(format: "%.0f ms", stats.e2eP50))
+-                    metric("p95", String(format: "%.0f ms", stats.e2eP95))
+-                    metric("encode", String(format: "%.0f ms", stats.encodeP50))
+-                }
+-                if stats.decodeP50 > 0 {
+-                    metric("decode", String(format: "%.1f ms", stats.decodeP50))
+-                }
+-                if stats.photonP50 > 0 {
+-                    // True capture→glass latency (Metal presented handler) —
+-                    // the only number that includes display vsync.
+-                    metric("photon", String(format: "%.0f ms", stats.photonP50))
+-                }
+-                if stats.inputP50 > 0 {
+-                    // touch→CGEvent on the Mac; full touch-to-photon adds
+-                    // the render+capture wait and one e2e on top.
+-                    metric("input", String(format: "%.0f ms", stats.inputP50))
+-                }
+-                metric("rtt", String(format: "%.0f ms", stats.rttMs))
+-                if stats.capFps > 0 {
+-                    metric("Mac cap", "\(stats.capFps)")
+-                }
+-                metric("Mbit/s", String(format: "%.1f", stats.mbps))
+-                metric("stalls", "\(stats.stalls)")
+-                metric("cursor/s", "\(stats.cursorPerSec)")
+-                if stats.cursorLost > 0 {
+-                    metric("cursor lost", "\(stats.cursorLost)")
+-                }
+-                metric("enc↓", "\(stats.macEncDrops)")
+-                metric("net↓", "\(stats.macNetDrops)")
+-                if stats.macPending > 0 {
+-                    metric("queue", "\(stats.macPending)")
++                Group {
++                    if stats.capFps > 0 {
++                        metric("Mac cap", "\(stats.capFps)")
++                    }
++                    metric("Mbit/s", String(format: "%.1f", stats.mbps))
++                    metric("stalls", "\(stats.stalls)")
++                    metric("cursor/s", "\(stats.cursorPerSec)")
++                    if stats.cursorLost > 0 {
++                        metric("cursor lost", "\(stats.cursorLost)")
++                    }
++                    metric("enc↓", "\(stats.macEncDrops)")
++                    metric("net↓", "\(stats.macNetDrops)")
+                 }
+-                if stats.decodeFlushes > 0 {
+-                    metric("flushes", "\(stats.decodeFlushes)")
++                Group {
++                    if stats.macPending > 0 {
++                        metric("queue", "\(stats.macPending)")
++                    }
++                    if stats.decodeFlushes > 0 {
++                        metric("flushes", "\(stats.decodeFlushes)")
++                    }
++                    metric("res", "\(Int(videoSize.width))×\(Int(videoSize.height))")
+                 }
+-                metric("res", "\(Int(videoSize.width))×\(Int(videoSize.height))")
+             }
+             // Two graphs side by side where they fit (landscape), stacked
+             // where they don't (portrait). Without ViewThatFits (iOS 15,
