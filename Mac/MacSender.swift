@@ -86,7 +86,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // Lab P2P-only mode pins the socket to the awdl0 NWInterface carried by
     // the matching Bonjour result. Prohibiting wired alone still lets macOS
     // choose ordinary Wi-Fi over AWDL; requiring the exact interface does not.
-    private let requiredInterface: NWInterface?
+    private var requiredInterface: NWInterface?
     private let endpointName: String
     private let mode: CaptureMode
     private let quality: StreamQuality
@@ -1499,13 +1499,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// treats it like any reconnect: the fresh connection replaces the old
     /// one and the video resyncs with a keyframe. Which transport to be on
     /// is the controller's call (cable-in upgrade, unplug failover).
-    func switchTransport(to newTransport: SenderTransport) {
+    func switchTransport(to newTransport: SenderTransport,
+                         requiredInterface: NWInterface? = nil) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             let label: String
             if case .tcp = newTransport { label = "WiFi" } else { label = "USB" }
             Log.info("switching \(self.endpointName) to \(label)")
             self.transport = newTransport
+            // USB clears the pinned AWDL interface. A P2P failover supplies
+            // the exact awdl0 interface from the fresh browse result.
+            self.requiredInterface = requiredInterface
             // Fresh grace window: if the new link can't come up either, the
             // session ends like any other disconnect instead of dialing
             // a dead transport forever.
@@ -2078,7 +2082,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // A charging iPad can expose link-local Ethernet over that cable;
         // macOS ranks it above Wi-Fi even when the discovered Bonjour result
         // came from AWDL. Keep the lab P2P-only mode genuinely on the radio.
-        if UserDefaults.standard.bool(forKey: "p2pOnly") {
+        if requiredInterface != nil {
             params.prohibitedInterfaceTypes = [.wiredEthernet]
         }
         params.requiredInterface = requiredInterface
@@ -2484,7 +2488,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // Cursor positions must follow the AWDL path selected by the TCP
         // stream instead of requiring an infrastructure Wi-Fi route.
         params.includePeerToPeer = true
-        if UserDefaults.standard.bool(forKey: "p2pOnly") {
+        if requiredInterface != nil {
             params.prohibitedInterfaceTypes = [.wiredEthernet]
         }
         params.requiredInterface = requiredInterface

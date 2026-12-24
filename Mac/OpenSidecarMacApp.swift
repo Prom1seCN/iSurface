@@ -226,6 +226,12 @@ final class SenderController: ObservableObject {
     // still attached. It suppresses all wired auto-connect/upgrade paths;
     // the actual NWPath log tells us whether AWDL or LAN Wi-Fi won.
     private let peerToPeerOnly = UserDefaults.standard.bool(forKey: "p2pOnly")
+    // Product policy: a USB cable always wins. When it is absent, only the
+    // AWDL advertisement is eligible, never infrastructure Wi-Fi through a
+    // router. The legacy p2pOnly lab switch above remains available for
+    // isolated radio measurements.
+    private let awdlOnlyWireless = UserDefaults.standard.object(forKey: "awdlOnlyWireless") == nil
+        || UserDefaults.standard.bool(forKey: "awdlOnlyWireless")
     // `-mode mirror` / `-mode extend` launch argument also works.
     @Published var mode = CaptureMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .extend
     @Published var quality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .best {
@@ -344,10 +350,13 @@ final class SenderController: ObservableObject {
                 // A charging iPad can expose link-local Ethernet interfaces.
                 // macOS ranks those wired paths above Wi-Fi, so retain only
                 // advertisements actually present on AWDL in the lab mode.
-                self.discovered = self.peerToPeerOnly
+                self.discovered = self.peerToPeerOnly || self.awdlOnlyWireless
                     ? all.filter { $0.interfaces.contains(where: { $0.name.hasPrefix("awdl") }) }
                     : all
                 self.logDiscoveredReceivers()
+                // The AWDL fallback may arrive after the USB device detached.
+                // Retry migration now that there is a concrete receiver result.
+                self.failoverDetachedUSBSessions()
                 self.endSessionsWhoseServiceVanished()
                 self.autoConnect()
                 self.connectNewlyCabled()
@@ -491,10 +500,11 @@ final class SenderController: ObservableObject {
                 }
             }
         }
-        guard wifiAutoConnectArmed, Date() < wifiAutoConnectDeadline else { return }
+        guard wifiAutoConnectArmed,
+              awdlOnlyWireless || Date() < wifiAutoConnectDeadline else { return }
         for result in discovered {
             let target = ConnectionTarget.wifi(result)
-            if wifiRemembered.contains(target.sessionID),
+            if (wifiRemembered.contains(target.sessionID) || awdlOnlyWireless),
                activeSession(coveringWiFi: result) == nil,
                !cabled(result) {
                 connect(to: target)
@@ -597,12 +607,28 @@ final class SenderController: ObservableObject {
         guard autoConnectEnabled, !detachedUDIDs.isEmpty else { return }
         for session in sessions where session.onUSB {
             guard let udid = session.usbUDID, detachedUDIDs.contains(udid),
-                  let result = wifiService(for: session) else { continue }
-            Log.info("cable detached for \(session.id) — failing over to WiFi")
+                  let result = wifiService(for: session),
+                  let awdl = awdlInterface(for: result) else { continue }
+            Log.info("cable detached for \(session.id) — failing over to P2P")
             session.onUSB = false
             session.wifiServiceName = serviceName(of: result)
-            session.sender.switchTransport(to: .tcp(result.endpoint))
+            session.sender.switchTransport(to: .tcp(result.endpoint), requiredInterface: awdl)
         }
+    }
+
+    /// A detached USB session may have missed the initial failover because
+    /// AWDL had not advertised yet. Retry as each browse result arrives.
+    private func failoverDetachedUSBSessions() {
+        let detached = Set(sessions.compactMap { session -> String? in
+            guard session.onUSB, let udid = session.usbUDID,
+                  !usbDevices.contains(where: { $0.udid == udid }) else { return nil }
+            return udid
+        })
+        failover(detachedUDIDs: detached)
+    }
+
+    private func awdlInterface(for result: NWBrowser.Result) -> NWInterface? {
+        result.interfaces.first(where: { $0.name.hasPrefix("awdl") })
     }
 
     /// A quit receiver app loses its Bonjour advertisement within ~1s, far
@@ -757,16 +783,16 @@ final class SenderController: ObservableObject {
         }
 
         let name = label(for: target)
-        let awdlInterface: NWInterface?
-        if case .wifi(let result) = target, peerToPeerOnly {
-            awdlInterface = result.interfaces.first(where: { $0.name.hasPrefix("awdl") })
+        let pinnedAWDLInterface: NWInterface?
+        if case .wifi(let result) = target, peerToPeerOnly || awdlOnlyWireless {
+            pinnedAWDLInterface = awdlInterface(for: result)
         } else {
-            awdlInterface = nil
+            pinnedAWDLInterface = nil
         }
         let sender = MacSender(transport: transport, name: name, mode: mode,
                                quality: quality, displaySerial: Self.displaySerial(for: id),
                                identityOffset: identityOffset(for: id),
-                               awaitingWake: awaitingWake, requiredInterface: awdlInterface)
+                               awaitingWake: awaitingWake, requiredInterface: pinnedAWDLInterface)
         let session = DeviceSession(id: id, target: target, name: name, sender: sender)
         if case .wifi(let result) = target {
             session.wifiServiceName = serviceName(of: result)
