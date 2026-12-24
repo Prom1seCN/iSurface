@@ -340,7 +340,13 @@ final class SenderController: ObservableObject {
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.discovered = Array(results)
+                let all = Array(results)
+                // A charging iPad can expose link-local Ethernet interfaces.
+                // macOS ranks those wired paths above Wi-Fi, so retain only
+                // advertisements actually present on AWDL in the lab mode.
+                self.discovered = self.peerToPeerOnly
+                    ? all.filter { $0.interfaces.contains(where: { $0.name.hasPrefix("awdl") }) }
+                    : all
                 self.logDiscoveredReceivers()
                 self.endSessionsWhoseServiceVanished()
                 self.autoConnect()
@@ -525,7 +531,7 @@ final class SenderController: ObservableObject {
         let plugged = nowOnCable.subtracting(onDirectCable)
         onDirectCable = nowOnCable
         everOnCable.formUnion(nowOnCable)
-        guard autoConnectEnabled, !plugged.isEmpty else { return }
+        guard autoConnectEnabled, !peerToPeerOnly, !plugged.isEmpty else { return }
         for result in discovered {
             guard let name = serviceName(of: result), plugged.contains(name),
                   !cableOptOut.contains(name),

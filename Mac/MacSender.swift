@@ -2069,6 +2069,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // advertise the same Bonjour service, Network.framework can pick
         // AWDL without any router; ordinary LAN remains available as a path.
         params.includePeerToPeer = true
+        // A charging iPad can expose link-local Ethernet over that cable;
+        // macOS ranks it above Wi-Fi even when the discovered Bonjour result
+        // came from AWDL. Keep the lab P2P-only mode genuinely on the radio.
+        if UserDefaults.standard.bool(forKey: "p2pOnly") {
+            params.prohibitedInterfaceTypes = [.wiredEthernet]
+        }
         // Mark the media stream itself, on the sending endpoint. The receiver
         // already does this on its listener; P2P scheduling is decided by the
         // outbound traffic, so leaving it at best-effort made the same video
@@ -2471,6 +2477,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // Cursor positions must follow the AWDL path selected by the TCP
         // stream instead of requiring an infrastructure Wi-Fi route.
         params.includePeerToPeer = true
+        if UserDefaults.standard.bool(forKey: "p2pOnly") {
+            params.prohibitedInterfaceTypes = [.wiredEthernet]
+        }
         params.serviceClass = .responsiveData
         let udp = NWConnection(host: host, port: udpPort, using: params)
         cursorNetworkLock.lock()
