@@ -1,0 +1,96 @@
+# iSurface
+
+**Turn a headless MacBook into a 120Hz iPad workstation.**
+
+iSurface is a modified fork of [OpenDisplay](https://github.com/peetzweg/opendisplay) focused on using an iPad Pro as the **primary and only display** of a MacBook whose built-in screen is unusable. It keeps the Mac's desktop, windows, keyboard/mouse, touch input, and layouts working through a direct USB-C connection.
+
+> Experimental project. It uses private macOS APIs and is not affiliated with Apple or the upstream OpenDisplay project. Tested on one M1 MacBook Air + iPad Pro 11 M1 setup; other machines and macOS versions need testing.
+
+## What this fork adds
+
+- **Real 120fps on macOS 14+**: 1194×834pt @2x (2388×1668px) virtual display, HEVC 120fps over USB-C. Verified on macOS 14.8.10; macOS 13.6 was capped at roughly 60fps by the virtual-display cadence.
+- **Local cursor overlay**: 120Hz pointer positions with system pointer-size scaling (mouseDriverCursorSize), hidden captured cursor, and no duplicate pointer. Optional fallback: localCursor=false renders the system pointer inside the video.
+- **Encoder tuning**: maxPendingEncodes=3 avoids the VideoToolbox admission bottleneck seen with the default two frames in flight (which limited sustained motion to about 80–86fps).
+- **Headless layout guard**: launchd refreshes a short-lived display_guard check every second, keeping the iPad as the (0,0) main display when no external monitor is active, mirroring the built-in ghost display to it, and restoring extension mode when a real external display appears.
+- **Replug recovery**: a transport switch no longer lets a transient Bonjour withdrawal destroy the live session. An optional usbmux-guard recovers a stale macOS USB inventory after another client wins the attach race.
+- **Auto-start helpers**: user LaunchAgents start iSurface, the layout check, the optional USB recovery guard, and caffeinate -d -i at login.
+- **Reproducible build**: single-machine Swift/Command Line Tools build, no Xcode project required; verified with Swift 5.8.1.
+
+## Verified results
+
+Test rig: MacBook Air M1 (8GB), macOS 14.8.10 (Build 23J643), iPad Pro 11 M1 (iPadOS 16.6, 2388×1668 120Hz), direct USB-C data cable.
+
+| Scenario | Result |
+|---|---|
+| Sustained 120fps animation + pointer motion | capFps=119–120, iPad fps=119–120, cur=115–122/s, curLost=0, enc50=12–13ms, e2e50=14–16ms, stalls=0 |
+| Pointer-only movement on static desktop | pointer positions still ~114–119/s; video capture drops to 1fps by design |
+| Static screen | capFps=1, encoder nearly idle |
+| Idle overhead | helper processes ~10% of one core, ~105MB RSS; SoC CPU+GPU+ANE power ~59mW |
+| Sustained 120fps animation | helper processes ~49% of one core (plus WindowServer ~0.44 core); SoC CPU+GPU+ANE ~1.1W |
+
+The main throughput limit is M1 HEVC hardware encoding: 2388×1668@120 is about 4K60 pixel throughput. USB and iPad decoding are not the bottleneck.
+
+## Requirements
+
+- macOS 14 or newer (14.8.10 tested; 13.6 only ~60fps).
+- Xcode Command Line Tools (Swift 5.8.1 tested; target arm64-apple-macos13.6).
+- iPad with the upstream **OpenDisplay** receiver installed and running in the foreground. iPadOS 16.6 / TrollStore was used on the test iPad; the receiver itself is not modified by this fork.
+- Direct USB-C **data** cable between Mac and iPad.
+- Administrator password for TCC changes (Screen Recording + Accessibility).
+- Ideally an external display or working SSH/Tailscale access while setting up, because a changed binary needs new TCC approval.
+
+## Quick start
+
+1. Install Xcode Command Line Tools.
+2. Clone this repository and apply nothing: the full modified source is already here.
+3. Build the Mac sender:
+
+~~~sh
+mkdir -p build/ModuleCache
+files=(Mac/*.swift)
+files=(${files:#Mac/CheckForUpdatesView.swift})
+files+=(Shared/*.swift)
+swiftc -O -module-cache-path build/ModuleCache -import-objc-header Mac/OpenSidecarMac-Bridging-Header.h -target arm64-apple-macos13.6 "${files[@]}" -o build/OpenDisplay
+~~~
+
+4. Create the app bundle with tools/Info.plist, ad-hoc sign it, authorize Screen Recording + Accessibility in System Settings, then set:
+
+~~~sh
+defaults write com.prom1se.isurface.120 localCursor -bool true
+defaults write com.prom1se.isurface.120 maxPendingEncodes -int 3
+~~~
+
+5. Install tools/display_guard.swift and the LaunchAgent templates, then follow the detailed steps in [documentation/INSTALL.md](documentation/INSTALL.md).
+
+## Repository layout
+
+~~~text
+Mac/                         Modified OpenDisplay Mac sender
+Shared/                      Shared Swift utilities
+tools/display_guard.swift    Headless layout daemon
+tools/displist.swift         Read-only display topology helper
+tools/usbmux_guard.py        Recover usbmuxd after an exclusive-access race
+tools/Info.plist             App bundle template
+tools/launchagents/          LaunchAgent templates (replace /Users/YOUR_USER)
+patches/                     Reference diff against upstream 544e857
+documentation/INSTALL.md     Full build, TCC, install, recovery guide
+documentation/MODIFICATIONS.md  Summary of this fork's code changes
+README.upstream.md           Original upstream README (preserved)
+LICENSE                      GPL-3.0, upstream copyright preserved
+~~~
+
+The reference patch in patches/opendisplay-120hz-isurface.patch applies cleanly to upstream commit 544e857dca24a3f85387a16e512492f8c8c899db.
+
+## Important limitations
+
+- Uses private APIs (CGVirtualDisplay, CGSSetConnectionProperty); it may break after a macOS update and is not App Store material.
+- Rebuilding changes the ad-hoc CDHash, so Screen Recording and Accessibility permissions must be reauthorized. Toggling an existing switch is not enough; remove the old entry and add the rebuilt app.
+- Pointer UDP side-channel is available only on WiFi/Cable network transport; USB goes through TCP fallback. Still measured ~115–122 position updates/s with zero lost updates in the test.
+- 120fps sustained motion is close to the M1 hardware HEVC limit. Keep maxPendingEncodes=3 on M1.
+- No guarantee for other Mac models, Intel Macs, other iPad models, or macOS 15/26/27.
+
+## Credits and license
+
+Based on [peetzweg/opendisplay](https://github.com/peetzweg/opendisplay) at commit 544e857dca24a3f85387a16e512492f8c8c899db. Original work Copyright (c) 2026 Philip Poloczek and contributors.
+
+Licensed under **GPL-3.0**. Modified versions must remain open source under the same license with original attribution intact. See [LICENSE](LICENSE) and [README.upstream.md](README.upstream.md).

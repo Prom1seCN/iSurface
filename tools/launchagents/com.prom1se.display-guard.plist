@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.prom1se.display-guard</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/YOUR_USER/Library/Application Support/PROM1SE/display_guard</string>
+    <string>--once</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>DISPLAY_GUARD_LOG</key><string>/Users/YOUR_USER/Library/Logs/OpenDisplay120/display-guard.log</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>1</integer>
+  <key>ThrottleInterval</key><integer>1</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/Users/YOUR_USER/Library/Logs/OpenDisplay120/launchd-display-guard.err.log</string>
+</dict></plist>
