@@ -1,0 +1,41 @@
+name: Build iSurface P2P receiver
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Apple toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build side-by-side receiver
+        run: |
+          chmod +x tools/build_p2p_receiver.sh
+          tools/build_p2p_receiver.sh
+
+      - name: Record artifact checksum
+        run: |
+          shasum -a 256 build/iSurface-P2P-unsigned.ipa | tee build/iSurface-P2P-unsigned.ipa.sha256
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/p2p-derived/Build/Products/Release-iphoneos/*.app/Info.plist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iSurface-P2P-unsigned-ipa
+          path: |
+            build/iSurface-P2P-unsigned.ipa
+            build/iSurface-P2P-unsigned.ipa.sha256
+          if-no-files-found: error
