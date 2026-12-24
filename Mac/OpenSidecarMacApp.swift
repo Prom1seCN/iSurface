@@ -757,10 +757,16 @@ final class SenderController: ObservableObject {
         }
 
         let name = label(for: target)
+        let awdlInterface: NWInterface?
+        if case .wifi(let result) = target, peerToPeerOnly {
+            awdlInterface = result.interfaces.first(where: { $0.name.hasPrefix("awdl") })
+        } else {
+            awdlInterface = nil
+        }
         let sender = MacSender(transport: transport, name: name, mode: mode,
                                quality: quality, displaySerial: Self.displaySerial(for: id),
                                identityOffset: identityOffset(for: id),
-                               awaitingWake: awaitingWake)
+                               awaitingWake: awaitingWake, requiredInterface: awdlInterface)
         let session = DeviceSession(id: id, target: target, name: name, sender: sender)
         if case .wifi(let result) = target {
             session.wifiServiceName = serviceName(of: result)

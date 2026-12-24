@@ -83,6 +83,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // The dial target. Written on `queue` only (after init): the controller
     // can migrate a live session between transports via switchTransport.
     private var transport: SenderTransport
+    // Lab P2P-only mode pins the socket to the awdl0 NWInterface carried by
+    // the matching Bonjour result. Prohibiting wired alone still lets macOS
+    // choose ordinary Wi-Fi over AWDL; requiring the exact interface does not.
+    private let requiredInterface: NWInterface?
     private let endpointName: String
     private let mode: CaptureMode
     private let quality: StreamQuality
@@ -404,8 +408,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     init(transport: SenderTransport, name: String, mode: CaptureMode,
          quality: StreamQuality = .best, displaySerial: UInt32 = 0x0001,
-         identityOffset: UInt32 = 0, awaitingWake: Bool = false) {
+         identityOffset: UInt32 = 0, awaitingWake: Bool = false,
+         requiredInterface: NWInterface? = nil) {
         self.transport = transport
+        self.requiredInterface = requiredInterface
         self.endpointName = name
         self.mode = mode
         self.quality = quality
@@ -2075,6 +2081,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if UserDefaults.standard.bool(forKey: "p2pOnly") {
             params.prohibitedInterfaceTypes = [.wiredEthernet]
         }
+        params.requiredInterface = requiredInterface
         // Mark the media stream itself, on the sending endpoint. The receiver
         // already does this on its listener; P2P scheduling is decided by the
         // outbound traffic, so leaving it at best-effort made the same video
@@ -2480,6 +2487,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if UserDefaults.standard.bool(forKey: "p2pOnly") {
             params.prohibitedInterfaceTypes = [.wiredEthernet]
         }
+        params.requiredInterface = requiredInterface
         params.serviceClass = .responsiveData
         let udp = NWConnection(host: host, port: udpPort, using: params)
         cursorNetworkLock.lock()
