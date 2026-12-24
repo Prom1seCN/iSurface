@@ -623,6 +623,11 @@ final class StreamReceiver: ObservableObject {
             let tcp = NWProtocolTCP.Options()
             tcp.noDelay = true
             let params = NWParameters(tls: nil, tcp: tcp)
+            // Advertise and accept the same Bonjour service over Apple's
+            // peer-to-peer Wi-Fi/AWDL path as well as ordinary LAN Wi-Fi.
+            // Network.framework chooses an available path; existing senders
+            // that do not opt in still reach the infrastructure address.
+            params.includePeerToPeer = true
             params.allowLocalEndpointReuse = true
             params.serviceClass = .interactiveVideo
             listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)

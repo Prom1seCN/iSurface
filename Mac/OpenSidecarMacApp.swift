@@ -321,7 +321,12 @@ final class SenderController: ObservableObject {
 
     private func startBrowsing() {
         // TXT records carry the receiver's install id (new receivers).
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_opensidecar._tcp", domain: nil), using: .tcp)
+        // Peer-to-peer enabled browsing includes AWDL results alongside the
+        // normal LAN result, so the same receiver is reachable without a
+        // router when both devices keep their Wi-Fi radio enabled.
+        let browserParams = NWParameters.tcp
+        browserParams.includePeerToPeer = true
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_opensidecar._tcp", domain: nil), using: browserParams)
         browser.stateUpdateHandler = { [weak self, weak browser] state in
             DispatchQueue.main.async {
                 guard let self, let browser, self.browser === browser else { return }

@@ -206,7 +206,7 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
-        CFBundleDisplayName: OpenDisplay
+        CFBundleDisplayName: iSurface P2P
         CFBundleIconName: AppIcon
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -222,7 +222,7 @@ targets:
         # 120 Hz while a stream is shown and needs the cap lifted. iPads have
         # no such cap.
         CADisableMinimumFrameDurationOnPhone: true
-        NSLocalNetworkUsageDescription: OpenDisplay advertises itself on the local network so your Mac can connect over WiFi.
+        NSLocalNetworkUsageDescription: iSurface uses the local network or a direct peer-to-peer Wi-Fi link so your Mac can connect to this iPad.
         NSBonjourServices: ["_opensidecar._tcp"]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -231,6 +231,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.ios
+        # Side-by-side test receiver for TrollStore. The upstream App Store
+        # receiver keeps its own identity and can remain installed untouched.
+        PRODUCT_BUNDLE_IDENTIFIER: com.prom1se.isurface.receiver
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

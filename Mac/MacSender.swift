@@ -2065,6 +2065,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // the dial: it connects to the proxy on loopback, the proxy can't
         // reach the device, and the session resets every few seconds.
         params.preferNoProxies = true
+        // Include Apple's peer-to-peer Wi-Fi/AWDL path. When both sides
+        // advertise the same Bonjour service, Network.framework can pick
+        // AWDL without any router; ordinary LAN remains available as a path.
+        params.includePeerToPeer = true
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -2459,6 +2463,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         closeCursorChannel()
         let params = NWParameters.udp
+        // Cursor positions must follow the AWDL path selected by the TCP
+        // stream instead of requiring an infrastructure Wi-Fi route.
+        params.includePeerToPeer = true
         params.serviceClass = .responsiveData
         let udp = NWConnection(host: host, port: udpPort, using: params)
         cursorNetworkLock.lock()
