@@ -2069,6 +2069,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // advertise the same Bonjour service, Network.framework can pick
         // AWDL without any router; ordinary LAN remains available as a path.
         params.includePeerToPeer = true
+        // Mark the media stream itself, on the sending endpoint. The receiver
+        // already does this on its listener; P2P scheduling is decided by the
+        // outbound traffic, so leaving it at best-effort made the same video
+        // compete with ordinary data while AWDL changed channels.
+        params.serviceClass = .interactiveVideo
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app

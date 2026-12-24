@@ -304,6 +304,18 @@ final class StreamReceiver: ObservableObject {
                                   domain: nil, txtRecord: txt)
     }
 
+    // A listener without a Bonjour service is not activated on Apple's
+    // peer-to-peer Wi-Fi link even when includePeerToPeer is set. The TCP
+    // listener already advertised _opensidecar._tcp, which is why video
+    // reached awdl0; the cursor listener did not advertise anything and its
+    // datagrams silently missed the receiver. Publishing the UDP port makes
+    // Network.framework include awdl0 for this listener as well. Senders
+    // still dial the port and address learned through hello; this is an
+    // activation advertisement, not a new discovery protocol.
+    private var cursorAdvertisedService: NWListener.Service {
+        NWListener.Service(name: serviceName, type: "_isurface-cursor._udp")
+    }
+
     /// Update the advertised name and re-publish if already listening.
     func setServiceName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -314,6 +326,9 @@ final class StreamReceiver: ObservableObject {
             if self.listener != nil {
                 self.listener?.service = self.advertisedService
                 Log.info("re-advertising as \"\(resolved)\"")
+            }
+            if self.cursorListener != nil {
+                self.cursorListener?.service = self.cursorAdvertisedService
             }
         }
     }
@@ -524,6 +539,9 @@ final class StreamReceiver: ObservableObject {
             Log.info("cursor listener failed on udp :\(cursorPort): \(error) (cursor stays on TCP)")
             return
         }
+        // See cursorAdvertisedService: this is required for the P2P listener
+        // to be reachable on awdl0, not merely for LAN discovery.
+        udp.service = cursorAdvertisedService
         cursorListener = udp
         udp.newConnectionHandler = { [weak self] conn in
             guard let self, self.cursorListener === udp else { conn.cancel(); return }

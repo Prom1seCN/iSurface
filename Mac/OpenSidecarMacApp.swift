@@ -222,6 +222,10 @@ final class SenderController: ObservableObject {
     // (debugging escape hatch, e.g. an iproxy or SSH tunnel).
     @Published var host = UserDefaults.standard.string(forKey: "host") ?? "127.0.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "port") ?? "9000"
+    // Lab flag: prefer the wireless peer-to-peer path while a USB cable is
+    // still attached. It suppresses all wired auto-connect/upgrade paths;
+    // the actual NWPath log tells us whether AWDL or LAN Wi-Fi won.
+    private let peerToPeerOnly = UserDefaults.standard.bool(forKey: "p2pOnly")
     // `-mode mirror` / `-mode extend` launch argument also works.
     @Published var mode = CaptureMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .extend
     @Published var quality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .best {
@@ -459,22 +463,26 @@ final class SenderController: ObservableObject {
     private func autoConnect() {
         guard autoConnectEnabled else { return }
         dedupeSessions()
-        // The -host/-port escape hatch is an explicit choice — dial it like
-        // the wired devices (it joins them, not replaces them).
-        if UserDefaults.standard.object(forKey: "host") != nil,
-           !usbDisabled.contains("usb:first"), session(for: "usb:first") == nil {
-            connect(to: .usb(udid: nil))
-        }
-        for device in usbDevices {
-            // Not even a cable upgrade: the dial would reopen the app.
-            guard !receiverClosedOnCable.contains(device.udid) else { continue }
-            if let covering = activeSession(coveringUSB: device) {
-                // usbDisabled gates auto-connecting a device, not the
-                // transport of a session the user deliberately has running —
-                // however it was started, the cable is better: take it.
-                upgradeToUSB(covering, device: device)
-            } else if !usbDisabled.contains("usb:\(device.udid)"), connectsOnAttach(device) {
-                connect(to: .usb(udid: device.udid))
+        // p2pOnly deliberately skips every usbmux/USB path. Discovery below
+        // still runs, so an attached test cable cannot mask the AWDL path.
+        if !peerToPeerOnly {
+            // The -host/-port escape hatch is an explicit choice — dial it like
+            // the wired devices (it joins them, not replaces them).
+            if UserDefaults.standard.object(forKey: "host") != nil,
+               !usbDisabled.contains("usb:first"), session(for: "usb:first") == nil {
+                connect(to: .usb(udid: nil))
+            }
+            for device in usbDevices {
+                // Not even a cable upgrade: the dial would reopen the app.
+                guard !receiverClosedOnCable.contains(device.udid) else { continue }
+                if let covering = activeSession(coveringUSB: device) {
+                    // usbDisabled gates auto-connecting a device, not the
+                    // transport of a session the user deliberately has running —
+                    // however it was started, the cable is better: take it.
+                    upgradeToUSB(covering, device: device)
+                } else if !usbDisabled.contains("usb:\(device.udid)"), connectsOnAttach(device) {
+                    connect(to: .usb(udid: device.udid))
+                }
             }
         }
         guard wifiAutoConnectArmed, Date() < wifiAutoConnectDeadline else { return }
@@ -491,7 +499,8 @@ final class SenderController: ObservableObject {
     /// An attached, auto-connectable USB device is (about to be) dialed over
     /// the cable — its WiFi service must not be grabbed in the launch race.
     private func cabled(_ result: NWBrowser.Result) -> Bool {
-        usbDevices.contains {
+        guard !peerToPeerOnly else { return false }
+        return usbDevices.contains {
             sameDevice(result, $0) && !usbDisabled.contains("usb:\($0.udid)") && connectsOnAttach($0)
         }
     }
@@ -564,6 +573,7 @@ final class SenderController: ObservableObject {
     /// Cable plugged in while the device streams over WiFi: migrate the live
     /// session onto USB. No-op when the session is already cabled.
     private func upgradeToUSB(_ session: DeviceSession, device: UsbmuxDevice) {
+        guard !peerToPeerOnly else { return }
         guard !session.onUSB, let portNum = UInt16(port) else { return }
         Log.info("cable attached for \(session.id) — migrating to USB")
         session.onUSB = true
