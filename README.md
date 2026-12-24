@@ -10,7 +10,7 @@ iSurface is a modified fork of [OpenDisplay](https://github.com/peetzweg/opendis
 
 - **Real 120fps on macOS 14+**: 1194×834pt @2x (2388×1668px) virtual display, HEVC 120fps over USB-C. Verified on macOS 14.8.10; macOS 13.6 was capped at roughly 60fps by the virtual-display cadence.
 - **Local cursor overlay**: 120Hz pointer positions with system pointer-size scaling (mouseDriverCursorSize), hidden captured cursor, and no duplicate pointer. Optional fallback: localCursor=false renders the system pointer inside the video.
-- **Encoder tuning**: maxPendingEncodes=3 avoids the VideoToolbox admission bottleneck seen with the default two frames in flight (which limited sustained motion to about 80–86fps).
+- **Encoder tuning**: maxPendingEncodes=3 avoids the VideoToolbox admission bottleneck seen with the default two frames in flight (which limited sustained motion to about 80–86fps). On the current USB-preferring sender, three frames in flight held 116–120fps for two minutes with no encoder or network drops. Four frames produced the same latency and throughput in a one-minute comparison, so the tested M1 setting stays at three.
 - **Headless layout guard**: launchd refreshes a short-lived display_guard check every second, keeping the iPad as the (0,0) main display when no external monitor is active, mirroring the built-in ghost display to it, and restoring extension mode when a real external display appears.
 - **Replug recovery**: a transport switch no longer lets a transient Bonjour withdrawal destroy the live session. An optional usbmux-guard recovers a stale macOS USB inventory after another client wins the attach race.
 - **Auto-start helpers**: user LaunchAgents start iSurface, the layout check, the optional USB recovery guard, and caffeinate -d -i at login.
@@ -22,7 +22,7 @@ Test rig: MacBook Air M1 (8GB), macOS 14.8.10 (Build 23J643), iPad Pro 11 M1 (iP
 
 | Scenario | Result |
 |---|---|
-| Sustained 120fps animation + pointer motion | capFps=119–120, iPad fps=119–120, cur=115–122/s, curLost=0, enc50=12–13ms, e2e50=14–16ms, stalls=0 |
+| Sustained 120fps animation + pointer motion, current sender, 2 minutes | capFps=116–120 (median 119), iPad fps=116–120 (median 119), cur=113–118/s, curLost=0, enc50=15–16ms, e2e50=18–19ms, e2e95=19–20ms, stalls=0, encoder/network drops=0 |
 | Pointer-only movement on static desktop | pointer positions still ~114–119/s; video capture drops to 1fps by design |
 | Static screen | capFps=1, encoder nearly idle |
 | Idle overhead | helper processes ~10% of one core, ~105MB RSS; SoC CPU+GPU+ANE power ~59mW |
@@ -85,7 +85,7 @@ The reference patch in patches/opendisplay-120hz-isurface.patch applies cleanly 
 
 - Uses private APIs (CGVirtualDisplay, CGSSetConnectionProperty); it may break after a macOS update and is not App Store material.
 - Rebuilding changes the ad-hoc CDHash, so Screen Recording and Accessibility permissions must be reauthorized. Toggling an existing switch is not enough; remove the old entry and add the rebuilt app.
-- Pointer UDP side-channel is available only on WiFi/Cable network transport; USB goes through TCP fallback. Still measured ~115–122 position updates/s with zero lost updates in the test.
+- Pointer UDP side-channel is available only on WiFi/Cable network transport; USB goes through TCP fallback. The current USB sender measured 113–118 position updates/s under combined motion load with zero lost updates.
 - 120fps sustained motion is close to the M1 hardware HEVC limit. Keep maxPendingEncodes=3 on M1.
 - No guarantee for other Mac models, Intel Macs, other iPad models, or macOS 15/26/27.
 
