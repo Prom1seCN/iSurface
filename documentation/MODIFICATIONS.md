@@ -6,7 +6,7 @@ This file summarizes the changes relative to upstream OpenDisplay commit 544e857
 
 - Keep the requested stream at 120fps on the local fork instead of letting a receiver's advertised 60fps lower the sender target.
 - Request a ScreenCaptureKit minimum frame interval of 1/120 second (or selected FPS * 2) to avoid rate-limiter beat patterns.
-- Keep the portable encoder default at two frames in flight; maxPendingEncodes can be overridden through UserDefaults. On the tested M1, set maxPendingEncodes=3. After a clean restart of the current USB-preferring sender, three frames in flight held 116–120fps for two minutes with no encoder or network drops. A one-minute comparison at four frames produced the same latency and throughput, so four is not the retained setting.
+- Keep the portable encoder default at two frames in flight; maxPendingEncodes can be overridden through UserDefaults. On the tested M1, set maxPendingEncodes=5: full-screen scrolling encodes a frame in 27–28ms, so three frames in flight (25ms) drop to ~92fps; five frames hold 119–120fps, enc50 13ms, e2e50 14–15ms with zero encoder drops.
 - Disable lowLatencyRC by default on Mac: standard real-time VideoToolbox with multiple frames in flight was faster on M1 in testing.
 - Keep HEVC as the tested codec at 2388×1668, 36Mbps target, quality=best.
 
@@ -17,6 +17,8 @@ Measured on macOS 14.8.10 with USB-C direct connection:
 | 2 (default) | 119 | 80–86 | 17–18ms | 145–186 | 0 |
 | 3 | 119–120 | 118–120 | 12–15ms | 0–7 | 0–2 |
 | 3 (current hybrid sender, 2-minute run) | 116–120 (median 119) | 116–120 (median 119) | 15–16ms | 0 | 0 |
+| 3 (full-screen scrolling) | 119 | 92 | 27–28ms | 157–186 | 0 |
+| 5 (full-screen scrolling) | 119–120 | 119–120 | 13ms | 0 | 0 |
 
 The current-sender row comes from a clean restart with `com.prom1se.isurface.hybrid.120` actually reading `maxPendingEncodes=3`. During the run, the benchmark emitted 14,400 display-link frames and 13,197 paced pointer moves. Across 23 steady-state receiver samples, active pointer delivery was 113–118 positions/s, e2e50 was 18–19ms, e2e95 was 19–20ms, and stalls, curLost, encoder drops, and network drops were all zero. A separate 60-second run with `maxPendingEncodes=4` produced 117–120fps, enc50=15–16ms, e2e95=20ms, and the same zero-drop result. Four frames therefore showed no measurable improvement over three on this M1 rig.
 

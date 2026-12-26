@@ -68,11 +68,11 @@ open -na "/Applications/iSurface.app" --args -autostart NO
 
 ~~~sh
 defaults write com.prom1se.isurface.120 localCursor -bool true
-defaults write com.prom1se.isurface.120 maxPendingEncodes -int 3
+defaults write com.prom1se.isurface.120 maxPendingEncodes -int 5
 ~~~
 
 - localCursor=true: local pointer overlay, system pointer-size scaling, hidden captured cursor.
-- maxPendingEncodes=3: current setting on the tested M1. A clean restart of the hybrid sender held 116–120fps for two minutes with no encoder or network drops; the default two dropped to about 80–86fps in earlier testing. Four frames matched three over one minute, so keep three.
+- maxPendingEncodes=5: current setting on the tested M1. Five frames in flight hold 119–120fps during full-screen scrolling; three frames drop to about 92fps. The default two dropped to about 80–86fps in earlier testing.
 - Fallback to the older video-cursor mode if overlay troubleshooting is needed:
 
 ~~~sh
@@ -166,5 +166,5 @@ launchctl kickstart -k "gui/$(id -u)/com.prom1se.usbmux-guard"
 
 - No picture: unlock iPad, bring the OpenDisplay receiver to the foreground, confirm the cable supports data, check for auto-requesting permission messages, restart the sender, or press Command-F1 to force a display reconfiguration.
 - Duplicate pointer: confirm localCursor is true in defaults and the log shows localCursor=true; if needed fall back to localCursor=false and restart.
-- Low fps only while content is moving: check maxPendingEncodes is 3; look for mac enc↓ in PHONE-STATS.
+- Low fps only while content is moving: check maxPendingEncodes is 5; look for mac enc↓ in PHONE-STATS.
 - Pointer updates: cursor UDP is only available on network transports; over USB the sender uses TCP fallback, which delivered 113–118 updates/s during the current two-minute combined-load test with zero lost updates.
