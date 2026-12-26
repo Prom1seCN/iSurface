@@ -1654,14 +1654,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard consoleCanCapture else {
             if !waitingForConsole {
                 waitingForConsole = true
-                Log.info("capture down while the display sleeps or the screen is locked — waiting for the user before retrying")
+                Log.info("capture down while the display sleeps — waiting for it to wake before retrying")
             }
             scheduleCaptureRecovery()
             return
         }
         if waitingForConsole {
             waitingForConsole = false
-            Log.info("console is back — resuming capture recovery")
+            Log.info("display is back — resuming capture recovery")
         }
         captureRecoveryInFlight = true
         // Does our virtual display still exist? CGDisplayBounds returns a
@@ -1711,12 +1711,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return onConsole && !locked
     }
 
-    /// Whether a recovery attempt can succeed right now. SCK finds no
-    /// capturable displays while the main display sleeps or the screen is
-    /// locked (display sleep drops capture seconds before the lock engages),
-    /// so attempts then are doomed and must not count against the budget.
+    /// Whether a recovery attempt can succeed right now. Only a sleeping
+    /// display blocks capture. ScreenCaptureKit keeps capturing while the
+    /// screen is locked (a locked Mac captured fine for a whole afternoon),
+    /// so the lock must NOT gate recovery: gating on it turned a brief
+    /// display sleep into a wait-for-unlock that never resumed while the
+    /// screen stayed locked. Attempts are doomed only while the display is
+    /// actually asleep, and those must not count against the budget.
     private var consoleCanCapture: Bool {
-        consoleIsInteractive && CGDisplayIsAsleep(CGMainDisplayID()) == 0
+        CGDisplayIsAsleep(CGMainDisplayID()) == 0
     }
 
     /// On `queue`: after a recovery round, re-arm the loop while capture is

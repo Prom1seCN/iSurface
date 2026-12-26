@@ -55,6 +55,11 @@ Real measurements with the final cursor fix (USB, macOS 14.8.10):
 - Pointer-only motion on a static screen: pointer positions still ~114–119/s; video capture intentionally drops toward 1fps.
 - Static screen: capFps 1, encoder nearly idle.
 
+## Capture recovery while the screen is locked
+
+- Capture recovery no longer requires the console to be unlocked: ScreenCaptureKit keeps capturing while the screen is locked, and gating on `consoleIsInteractive` turned a brief display sleep into a wait-for-unlock that never resumed while the screen stayed locked.
+- Only a sleeping display defers a recovery attempt now (`CGDisplayIsAsleep(CGMainDisplayID())`); recovery resumes by itself as soon as the display wakes.
+
 ## Compatibility changes
 
 - Remove @available(macOS 14.0, *) annotations and modern Swift syntax that prevented building with Swift 5.8; the binary still runs on macOS 14.8.10.
