@@ -152,7 +152,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var dropsNetTotal = 0
     private var needsKeyframe = true
     private var connectionReady = false {
-        didSet { portal.setLink(connection, ready: connectionReady) }
+        didSet {
+            portal.setLink(connection, ready: connectionReady)
+            linkReadyLock.lock()
+            _linkReady = connectionReady
+            linkReadyLock.unlock()
+        }
+    }
+    // Thread-safe mirror of `connectionReady`: the controller compares
+    // transports (which session of a device actually holds a link) while
+    // connectionReady itself lives on `queue`.
+    private let linkReadyLock = NSLock()
+    private var _linkReady = false
+    var linkReady: Bool {
+        linkReadyLock.lock()
+        defer { linkReadyLock.unlock() }
+        return _linkReady
     }
     // Queue-confined. A reconnect can land on a different receiver app at the
     // same address (e.g. an H.264-only release build): until this connection's

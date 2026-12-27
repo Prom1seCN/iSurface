@@ -73,3 +73,9 @@ Real measurements with the final cursor fix (USB, macOS 14.8.10):
 - Ad-hoc signing ties TCC permissions to the CDHash. Rebuilding the binary changes that CDHash; remove and re-add the app in Screen Recording and Accessibility settings rather than only toggling the existing switch.
 - The receiver on the iPad is the upstream OpenDisplay app and is not modified by this fork.
 - The pointer UDP side channel is implemented only for TCP/network transports because usbmuxd forwards TCP streams, not UDP. The USB test used TCP fallback and still delivered ~115–122 pointer updates/s.
+
+## Duplicate-session dedupe only trusts a live cable link
+
+- The safety-net dedupe (keep the cable, drop the WiFi twin) counted any non-failed USB-target session. An iPad that went to sleep leaves a USB session that is only dialing (awaiting wake), so when the iPad woke the healthy AWDL session was killed at every hello — connect/reset storm on screen until the cable was replugged.
+- MacSender now mirrors `connectionReady` in a lock-protected `linkReady` readable from the controller.
+- Dedupe counts only USB sessions whose link is live, and when the WiFi session is itself live it waits 2 s for the cable to keep its link before dropping it (a USB path that flaps `Network is down` right after wake cannot kill the WiFi session).

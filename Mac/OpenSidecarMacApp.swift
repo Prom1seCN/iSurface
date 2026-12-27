@@ -662,29 +662,51 @@ final class SenderController: ObservableObject {
         }
     }
 
+    /// Sessions waiting out the cable settle delay, by session id.
+    private var dedupePending = Set<String>()
+
+    /// A USB session that currently holds the link for the same physical
+    /// device as this WiFi session. Only a live link counts: a failed or
+    /// still-retrying session (device asleep, USB path flapping after wake)
+    /// owns no pipeline and must never win the "keep the cable" rule.
+    private func liveCableTwin(of s: DeviceSession) -> Bool {
+        guard case .wifi(let result) = s.target else { return false }
+        for usb in sessions where !usb.failed && usb.sender.linkReady {
+            guard case .usb = usb.target else { continue }
+            if let id = s.deviceID, usb.deviceID == id { return true }
+            if let id = txtID(of: result), usb.deviceID == id { return true }
+        }
+        return usbDevices.contains { device in
+            guard let usb = session(for: "usb:\(device.udid)"), !usb.failed,
+                  usb.sender.linkReady else { return false }
+            return serviceName(of: result) != nil && serviceName(of: result) == device.name
+        }
+    }
+
     /// Safety net, not a feature: if identity was learned too late (old
     /// receiver, renamed service) and one physical device ended up with two
     /// sessions, the transports steal the receiver's single connection from
-    /// each other forever. Keep the cable, drop the WiFi twin.
+    /// each other forever. Keep the cable, drop the WiFi twin — but a cable
+    /// only wins once it has held its link for a moment: a USB path that
+    /// flaps right after the iPad wakes must not repeatedly kill the healthy
+    /// AWDL session (that is a connect/reset storm on screen).
     private func dedupeSessions() {
-        // Failed sessions hold no pipeline: a USB corpse must never win the
-        // "keep the cable" rule against a working WiFi session.
-        let usbSessionIDs = Set(sessions.compactMap { s -> String? in
-            if case .usb = s.target, !s.failed { return s.deviceID }
-            return nil
-        })
-        let cabledNames = Set(usbDevices.compactMap { device -> String? in
-            guard let s = session(for: "usb:\(device.udid)"), !s.failed else { return nil }
-            return device.name
-        })
         for s in sessions {
-            guard case .wifi(let result) = s.target else { continue }
-            let duplicate = (s.deviceID.map { usbSessionIDs.contains($0) } ?? false)
-                || (txtID(of: result).map { usbSessionIDs.contains($0) } ?? false)
-                || (serviceName(of: result).map { cabledNames.contains($0) } ?? false)
-            if duplicate {
+            guard case .wifi = s.target, !s.failed, liveCableTwin(of: s) else { continue }
+            if !s.sender.linkReady {
                 Log.info("two sessions for one device — keeping the cable, dropping \(s.id)")
                 end(s)
+                continue
+            }
+            guard dedupePending.insert(s.id).inserted else { continue }
+            Task { @MainActor [weak self, weak s] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, let s else { return }
+                self.dedupePending.remove(s.id)
+                guard self.sessions.contains(where: { $0 === s }), s.sender.linkReady,
+                      self.liveCableTwin(of: s) else { return }
+                Log.info("two sessions for one device — keeping the cable, dropping \(s.id)")
+                self.end(s)
             }
         }
     }
