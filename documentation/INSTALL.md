@@ -152,7 +152,7 @@ The software virtual display is created in the user GUI session, so it only exis
 
 - disable FileVault for automatic login, or arrange automatic login another way;
 - enable automatic login for the display user;
-- keep the display-awake LaunchAgent (caffeinate -d -i) loaded.
+- keep the display-awake LaunchAgent (caffeinate -d -i) loaded. After a reboot verify it actually loaded: `launchctl list | grep display-awake` and `pmset -g assertions | grep PreventUserIdleDisplaySleep`. If the plist was missing from `~/Library/LaunchAgents` at boot the agent is simply not loaded; copy it from `tools/launchagents` and bootstrap it.
 
 This trades security for unattended recovery; do not disable FileVault unless you accept that tradeoff.
 
@@ -168,3 +168,4 @@ launchctl kickstart -k "gui/$(id -u)/com.prom1se.usbmux-guard"
 - Duplicate pointer: confirm localCursor is true in defaults and the log shows localCursor=true; if needed fall back to localCursor=false and restart.
 - Low fps only while content is moving: check maxPendingEncodes is 5; look for mac enc↓ in PHONE-STATS.
 - Pointer updates: cursor UDP is only available on network transports; over USB the sender uses TCP fallback, which delivered 113–118 updates/s during the current two-minute combined-load test with zero lost updates.
+- iPad screen blinks black and comes back every 1–2 s while the Mac runs on battery: the display-awake agent is not loaded, so the display sleeps on the idle timeout, capture stops and macOS dark-wakes in a loop. Check `pmset -g assertions | grep PreventUserIdleDisplaySleep`; restore `tools/launchagents/com.prom1se.display-awake.plist` to `~/Library/LaunchAgents` and `launchctl bootstrap gui/$(id -u)` it.
