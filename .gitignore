@@ -40,3 +40,6 @@ dist-ssr/
 
 # Python
 __pycache__/
+
+# Local unsigned IPA bundles (build/ already ignored)
+*.ipa

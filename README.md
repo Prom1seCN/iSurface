@@ -14,7 +14,8 @@ iSurface is a modified fork of [OpenDisplay](https://github.com/peetzweg/opendis
 - **Headless layout guard**: launchd refreshes a short-lived display_guard check every second, keeping the iPad as the (0,0) main display when no external monitor is active, mirroring the built-in ghost display to it, and restoring extension mode when a real external display appears.
 - **Replug recovery**: a transport switch no longer lets a transient Bonjour withdrawal destroy the live session. An optional usbmux-guard recovers a stale macOS USB inventory after another client wins the attach race.
 - **Auto-start helpers**: user LaunchAgents start iSurface, the layout check, the optional USB recovery guard, and caffeinate -d -i at login.
-- **Reproducible build**: single-machine Swift/Command Line Tools build, no Xcode project required; verified with Swift 5.8.1.
+- **Reproducible build**: single-machine Swift build for the Mac sender; Xcode + XcodeGen (or GitHub Actions) for the iPad receiver.
+- **iSurface brand**: stacked two-diamond app icon, in-app logo, and titles on both iPad receiver and Mac menu-bar/Dock resources.
 
 ## Verified results
 
@@ -34,7 +35,10 @@ The main throughput limit is M1 HEVC hardware encoding: 2388×1668@120 is about 
 
 - macOS 14 or newer (14.8.10 tested; 13.6 only ~60fps).
 - Xcode Command Line Tools (Swift 5.8.1 tested; target arm64-apple-macos13.6).
-- iPad with the upstream **OpenDisplay** receiver installed and running in the foreground. iPadOS 16.6 / TrollStore was used on the test iPad; the receiver itself is not modified by this fork.
+- iPad receiver, either:
+  - the **iSurface** receiver from this repo (`com.prom1se.isurface.receiver`, display name `iSurface`) — recommended for the P2P/AWDL and 120Hz settings matching this sender; install the unsigned IPA via TrollStore, or
+  - the upstream **OpenDisplay** receiver for basic USB-only use.
+- iPadOS 16.6 / TrollStore was tested. Keep the receiver unlocked, awake, and in the foreground.
 - Direct USB-C **data** cable between Mac and iPad.
 - Administrator password for TCC changes (Screen Recording + Accessibility).
 - Ideally an external display or working SSH/Tailscale access while setting up, because a changed binary needs new TCC approval.
@@ -53,20 +57,24 @@ files+=(Shared/*.swift)
 swiftc -O -module-cache-path build/ModuleCache -import-objc-header Mac/OpenSidecarMac-Bridging-Header.h -target arm64-apple-macos13.6 "${files[@]}" -o build/OpenDisplay
 ~~~
 
-4. Create the app bundle with tools/Info.plist, ad-hoc sign it, authorize Screen Recording + Accessibility in System Settings, then set:
+4. Create and sign the app bundle (see [documentation/INSTALL.md](documentation/INSTALL.md)), then authorize Screen Recording + Accessibility in System Settings. The **currently deployed hybrid build** on the reference machine uses bundle identifier `com.prom1se.isurface.hybrid.120` and LaunchAgent label `com.prom1se.isurface.hybrid120`:
 
 ~~~sh
-defaults write com.prom1se.isurface.120 localCursor -bool true
-defaults write com.prom1se.isurface.120 maxPendingEncodes -int 5
+defaults write com.prom1se.isurface.hybrid.120 localCursor -bool true
+defaults write com.prom1se.isurface.hybrid.120 maxPendingEncodes -int 5
 ~~~
+
+   The standalone manual template in `tools/Info.plist` uses the older side-by-side identifier `com.prom1se.isurface.120` (LaunchAgent `com.prom1se.isurface120`). Always write preferences to the domain matching the bundle identifier you actually launch. Avoid `launchctl kickstart -k` or killing the sender during wireless tests: recreating the virtual display briefly blanks the iPad.
 
 5. Install tools/display_guard.swift and the LaunchAgent templates, then follow the detailed steps in [documentation/INSTALL.md](documentation/INSTALL.md).
 
 ## Repository layout
 
 ~~~text
-Mac/                         Modified OpenDisplay Mac sender
-Shared/                      Shared Swift utilities
+Mac/                         Modified OpenDisplay Mac sender and brand icon assets
+iOS/, Shared/                iSurface receiver sources and shared Swift utilities
+project.yml                  XcodeGen project definition (OpenSidecarMac / OpenSidecariOS)
+branding/                    iSurface stacked-diamond master artwork and notes
 tools/display_guard.swift    Headless layout daemon
 tools/displist.swift         Read-only display topology helper
 tools/usbmux_guard.py        Recover usbmuxd after an exclusive-access race
@@ -80,6 +88,25 @@ LICENSE                      GPL-3.0, upstream copyright preserved
 ~~~
 
 The reference patch in patches/opendisplay-120hz-isurface.patch applies cleanly to upstream commit 544e857dca24a3f85387a16e512492f8c8c899db.
+
+## iPad receiver build and wireless P2P status
+
+The iOS target `OpenSidecariOS` is defined in `project.yml` and defaults to Bundle ID `com.prom1se.isurface.receiver` and display name `iSurface`.
+
+- **GitHub Actions**: run workflow `Build iSurface P2P receiver` (`.github/workflows/p2p-receiver.yml`, `workflow_dispatch`) on a repository with Actions enabled; it produces the `iSurface-P2P-unsigned-ipa` artifact. Install via TrollStore by overwriting the same Bundle ID — do not uninstall first.
+- **Local Xcode build** (requires full Xcode, XcodeGen, and an iOS Simulator runtime for asset-catalog compilation):
+
+~~~sh
+xcodegen generate
+xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecariOS   -configuration Release -sdk iphoneos   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+~~~
+
+- **Test receiver identity**: side-by-side experiments use Bundle ID `com.prom1se.isurface.test` and display name `iSurface-test`. Keep only these two iSurface receiver apps (`iSurface` and `iSurface-test`); do not ship `.stale` / `.smooth` Bundle ID variants.
+- **USB vs wireless**: USB-C is the verified daily path (~18–20ms median end-to-end). The codebase enables `NWParameters.includePeerToPeer` and pins/negotiates peer-to-peer paths, but raw AWDL on M1 has radio-scheduled 200–500ms transmission gaps. Full measurements, dead ends, and non-destructive failover rules are documented in [research/p2p-investigation.md](research/p2p-investigation.md). Experimental display-scheduling work is kept on branch `awdl-smooth-pts`.
+
+## Branding and icons
+
+Brand master artwork and menu-bar template SVGs live in `branding/`. Launcher icons and `AppLogo` are pre-rendered into `iOS/Assets.xcassets` and `Mac/Assets.xcassets`. The macOS menu-bar asset names remain `OpenDisplaySymbol` / `OpenDisplaySymbolFilled` for compatibility, but contain the iSurface diamond glyphs. Do not run the legacy upstream `tools/icon/export.py`, which redraws the upstream OpenDisplay smiley icon.
 
 ## Important limitations
 

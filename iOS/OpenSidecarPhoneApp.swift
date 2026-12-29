@@ -193,7 +193,7 @@ struct IdleView: View {
                 .frame(width: 132)
 
             VStack(spacing: 6) {
-                Text("OpenDisplay")
+                Text("iSurface")
                     .font(.largeTitle.bold())
                 HStack(spacing: 8) {
                     Circle()
@@ -458,7 +458,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .navigationTitle("OpenDisplay")
+            .navigationTitle("iSurface")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

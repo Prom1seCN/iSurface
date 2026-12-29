@@ -1,12 +1,14 @@
 # iSurface installation
 
-This guide describes the tested single-machine setup: Mac builds and runs the sender, while an iPad runs the upstream OpenDisplay receiver.
+This guide describes the single-machine setup: Mac builds and runs the sender, while an iPad runs a compatible receiver.
+
+> **Deployment identifiers on the current reference machine:** the live sender at `/Applications/iSurface.app` uses bundle identifier `com.prom1se.isurface.hybrid.120`, preferences domain `com.prom1se.isurface.hybrid.120`, and LaunchAgent label `com.prom1se.isurface.hybrid120`. The manual steps below using `tools/Info.plist` describe the older side-by-side `com.prom1se.isurface.120` / `com.prom1se.isurface120` identity. If working on the live hybrid installation, substitute its domain and label and expect a brief screen blank if the sender is restarted.
 
 ## 0. Prerequisites
 
 - macOS 14 or newer. macOS 14.8.10 was tested; macOS 13.6 was limited to about 60fps.
 - Xcode Command Line Tools.
-- iPad with upstream OpenDisplay receiver installed (TrollStore or your preferred install method), unlocked, awake, and open in the foreground.
+- iPad with the iSurface receiver (`com.prom1se.isurface.receiver`, built from `project.yml` via XcodeGen/Actions and installed via TrollStore) or the upstream OpenDisplay receiver installed, unlocked, awake, and open in the foreground.
 - USB-C data cable that supports USB data, connected directly between Mac and iPad.
 - Administrator password for System Settings permission changes.
 - A second display or SSH access is strongly recommended while changing the binary. If the iPad is your only screen, keep the old OpenDisplay process running during the TCC setup as described below.
