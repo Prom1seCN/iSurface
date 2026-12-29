@@ -30,7 +30,7 @@ struct OpenSidecarMacApp: App {
         )) {
             ContentView(controller: controller)
         } label: {
-            // OpenDisplay's own mark, the two devices of the app icon,
+            // iSurface diamond mark (stored under legacy asset names),
             // filled while a session runs. Template images: the menu bar
             // tints them.
             Image(controller.running ? "OpenDisplaySymbolFilled" : "OpenDisplaySymbol")
@@ -81,7 +81,7 @@ enum MainWindow {
                 contentRect: NSRect(x: 0, y: 0, width: 440, height: 540),
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered, defer: false)
-            w.title = "OpenDisplay"
+            w.title = "iSurface"
             w.contentView = NSHostingView(
                 rootView: ContentView(controller: SenderController.shared))
             w.isReleasedWhenClosed = false
@@ -1108,7 +1108,7 @@ struct ContentView: View {
                     .resizable()
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("OpenDisplay")
+                    Text("iSurface")
                         .font(.title3.bold())
                     Text("Your iPads, iPhones and Macs as extra displays")
                         .font(.caption)
